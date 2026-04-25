@@ -1,0 +1,474 @@
+import React, { useState, useEffect, Component, ReactNode } from 'react';
+import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, User, getAuth } from 'firebase/auth';
+import { auth } from './firebase';
+import RegistrationForm from './components/RegistrationForm';
+import AdminDashboard from './components/AdminDashboard';
+import DriverDashboard from './components/DriverDashboard';
+import Documentation from './components/Documentation';
+import NotificationManager from './components/NotificationManager';
+import { ClipboardList, ShieldCheck, BookOpen, LogIn, Loader2, MapPin, Navigation, User as UserIcon, ArrowRight } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { cn } from './lib/utils';
+import Modal from './components/Modal';
+import { UserProfile } from './types';
+import { doc, getDoc, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
+import { db } from './firebase';
+
+interface ErrorBoundaryProps {
+  children: ReactNode;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  error: any;
+}
+
+class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  constructor(props: ErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, error };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      let errorMessage = "เกิดข้อผิดพลาดบางอย่าง กรุณาลองใหม่อีกครั้ง";
+      try {
+        const errorMsg = this.state.error?.message || "";
+        const parsed = JSON.parse(errorMsg);
+        if (parsed.error && parsed.error.includes('Missing or insufficient permissions')) {
+          errorMessage = "คุณไม่มีสิทธิ์เข้าถึงข้อมูลส่วนนี้ (Permission Denied)";
+        }
+      } catch (e) {
+        // Not a JSON error
+      }
+
+      return (
+        <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50">
+          <div className="max-w-md w-full bg-white p-8 rounded-3xl shadow-2xl text-center space-y-4 border border-red-100">
+            <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto text-red-600">
+              <ShieldCheck className="w-8 h-8" />
+            </div>
+            <h2 className="text-xl font-bold text-slate-900">เกิดข้อผิดพลาด</h2>
+            <p className="text-slate-500 text-sm">{errorMessage}</p>
+            <button 
+              onClick={() => window.location.reload()}
+              className="w-full py-3 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all"
+            >
+              โหลดหน้าใหม่
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+type Tab = 'register' | 'admin' | 'driver' | 'docs';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<Tab>('register');
+  const [user, setUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const [modal, setModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    type?: 'danger' | 'info' | 'success' | 'warning';
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'info'
+  });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    if (tab && ['register', 'admin', 'driver', 'docs'].includes(tab)) {
+      setActiveTab(tab as Tab);
+    }
+  }, []);
+
+  const showAlert = (title: string, message: string, type: 'danger' | 'info' | 'success' | 'warning' = 'info') => {
+    setModal({ isOpen: true, title, message, type });
+  };
+
+  useEffect(() => {
+    let unsubscribeProfile: (() => void) | null = null;
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (currentUser) => {
+      setUser(currentUser);
+      
+      // Cleanup previous profile subscription if any
+      if (unsubscribeProfile) {
+        unsubscribeProfile();
+        unsubscribeProfile = null;
+      }
+
+      if (currentUser) {
+        setIsAuthLoading(true);
+        const userEmail = currentUser.email?.toLowerCase() || '';
+        
+        // Use onSnapshot for real-time profile updates
+        const profileRef = doc(db, 'userProfiles', currentUser.uid);
+        unsubscribeProfile = onSnapshot(profileRef, async (profileDoc) => {
+          if (profileDoc.exists()) {
+            const data = profileDoc.data() as UserProfile;
+            const isSuper = userEmail === "nitislb@gmail.com";
+            
+            // Check for invitations in background
+            const inviteDoc = await getDoc(doc(db, 'invitedDrivers', userEmail));
+            const isInvited = inviteDoc.exists();
+
+            if (isSuper && (data.role !== 'admin' || !data.driverId)) {
+              await setDoc(profileRef, {
+                ...data,
+                role: 'admin',
+                approvalStatus: 'approved',
+                driverId: userEmail,
+                approvedAt: data.approvedAt || serverTimestamp(),
+              }, { merge: true });
+            } else if (isInvited && data.role !== 'driver') {
+              const inviteData = inviteDoc.data();
+              await setDoc(profileRef, {
+                ...data,
+                role: 'driver',
+                approvalStatus: 'approved',
+                driverId: userEmail,
+                name: inviteData?.name || data.name,
+                phoneNumber: inviteData?.phone || data.phoneNumber,
+                isInvited: true,
+                approvedAt: data.approvedAt || inviteData?.invitedAt || serverTimestamp()
+              }, { merge: true });
+            } else {
+              setUserProfile(data);
+              setIsAuthLoading(false);
+            }
+          } else {
+            // Create default profile
+            const isSuper = userEmail === "nitislb@gmail.com";
+            const inviteDoc = await getDoc(doc(db, 'invitedDrivers', userEmail));
+            const isInvited = inviteDoc.exists();
+
+            const newProfile: UserProfile = {
+              uid: currentUser.uid,
+              email: currentUser.email || '',
+              name: (isInvited ? inviteDoc.data()?.name : (currentUser.displayName || currentUser.email?.split('@')[0])) || 'User',
+              role: isSuper ? 'admin' : (isInvited ? 'driver' : 'user'),
+              approvalStatus: (isSuper || isInvited) ? 'approved' : undefined,
+              driverId: (isSuper || isInvited) ? userEmail : undefined,
+              approvedAt: (isSuper || isInvited) ? serverTimestamp() : undefined,
+              isInvited: isInvited || undefined,
+              phoneNumber: isInvited ? inviteDoc.data()?.phone : undefined
+            };
+            await setDoc(profileRef, newProfile);
+          }
+        }, (err) => {
+          console.error("Profile error:", err);
+          setIsAuthLoading(false);
+        });
+      } else {
+        setUserProfile(null);
+        setIsAuthLoading(false);
+      }
+    });
+
+    return () => {
+      unsubscribeAuth();
+      if (unsubscribeProfile) unsubscribeProfile();
+    };
+  }, []);
+
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  const handleSignIn = async () => {
+    if (isLoggingIn) return;
+    setIsLoggingIn(true);
+    const provider = new GoogleAuthProvider();
+    try {
+      await signInWithPopup(auth, provider);
+    } catch (error: any) {
+      console.error('Login error:', error);
+      if (error.code === 'auth/popup-blocked') {
+        showAlert(
+          'Popup Blocked', 
+          'เบราว์เซอร์ของคุณบล็อกหน้าต่างเข้าสู่ระบบ โปรดอนุญาตป๊อปอัพ หรือคลิกปุ่ม "Open in new tab" ที่มุมขวาบนเพื่อใช้งาน (Your browser blocked the login popup. Please allow popups or click "Open in new tab" in the top right corner.)', 
+          'warning'
+        );
+      } else if (error.code !== 'auth/cancelled-popup-request' && error.code !== 'auth/popup-closed-by-user') {
+        showAlert('Login Failed', 'ไม่สามารถเข้าสู่ระบบได้ (Could not sign in)', 'danger');
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await auth.signOut();
+      setActiveTab('register');
+    } catch (err) {
+      console.error("Logout error:", err);
+    }
+  };
+
+  const tabs = [
+    { id: 'register', label: 'ลงทะเบียน', icon: ClipboardList },
+    { id: 'driver', label: 'Driver', icon: Navigation },
+    { id: 'admin', label: 'Logistics Admin', icon: ShieldCheck },
+    { id: 'docs', label: 'คู่มือ AppSheet', icon: BookOpen },
+  ];
+
+  const isSuperAdmin = user?.email?.toLowerCase() === "nitislb@gmail.com";
+  const isAdmin = userProfile?.role === 'admin' || isSuperAdmin;
+  const isDriver = (userProfile?.role === 'driver' && userProfile?.approvalStatus === 'approved') || isSuperAdmin;
+  const isPendingApproval = userProfile?.approvalStatus === 'pending' && !isSuperAdmin;
+
+  const handleRegisterAsDriver = async () => {
+    if (!user) return;
+    try {
+      const driverName = userProfile?.name || user.displayName || user.email?.split('@')[0] || 'Unknown Driver';
+      const newProfile: UserProfile = {
+        ...userProfile!,
+        role: 'driver',
+        driverId: user.uid
+      };
+      
+      // Update User Profile
+      await setDoc(doc(db, 'userProfiles', user.uid), newProfile);
+      
+      // Also add to 'drivers' collection so admin can assign
+      await setDoc(doc(db, 'drivers', user.uid), {
+        name: driverName,
+        phone: '000-000-0000', // Placeholder, driver can update later
+        status: 'active'
+      });
+
+      setUserProfile(newProfile);
+      setActiveTab('driver');
+      showAlert("Success", "You are now registered as a Driver!", "success");
+    } catch (err) {
+      console.error("Error registering as driver:", err);
+      showAlert("Error", "Failed to register as driver.", "danger");
+    }
+  };
+
+  return (
+    <ErrorBoundary>
+      <NotificationManager />
+      <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
+      {/* Header */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-50 shadow-sm">
+        <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-indigo-200">
+              <MapPin className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="font-black text-xl tracking-tight text-indigo-900 leading-none">SBS Transportation support</h1>
+              <p className="text-[10px] font-bold text-indigo-500 uppercase tracking-[0.2em] mt-1">Logistics System</p>
+            </div>
+          </div>
+
+          <nav className="hidden md:flex items-center gap-1 bg-slate-100 p-1 rounded-2xl">
+            {tabs.filter(t => {
+              if (isSuperAdmin) return true;
+              if (t.id === 'admin') return isAdmin;
+              if (t.id === 'driver') return isDriver;
+              return true;
+            }).map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as Tab)}
+                className={cn(
+                  "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all",
+                  activeTab === tab.id 
+                    ? "bg-white text-indigo-600 shadow-sm" 
+                    : "text-slate-500 hover:text-slate-700 hover:bg-slate-200/50"
+                )}
+              >
+                <tab.icon className="w-4 h-4" />
+                {tab.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-3">
+            {user ? (
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 bg-indigo-50 px-3 py-1.5 rounded-full border border-indigo-100 mr-1">
+                  <img 
+                    src={user.photoURL || ''} 
+                    alt={user.displayName || ''} 
+                    className="w-7 h-7 rounded-full border border-white shadow-sm"
+                    referrerPolicy="no-referrer"
+                  />
+                  <span className="text-xs font-bold text-indigo-700 hidden sm:block">{user.displayName}</span>
+                </div>
+                <button 
+                  onClick={handleSignOut}
+                  className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-all"
+                  title="Sign Out"
+                >
+                  <LogIn className="w-5 h-5 rotate-180" />
+                </button>
+              </div>
+            ) : (
+              <button 
+                onClick={handleSignIn}
+                disabled={isLoggingIn}
+                className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100 disabled:opacity-50"
+              >
+                {isLoggingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+                {isLoggingIn ? 'Signing In...' : 'Sign In'}
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Nav */}
+      <nav className="md:hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-white/80 backdrop-blur-xl border border-slate-200 p-1.5 rounded-3xl shadow-2xl flex items-center gap-1">
+        {tabs.filter(t => {
+          if (isSuperAdmin) return true;
+          if (t.id === 'admin') return isAdmin;
+          if (t.id === 'driver') return isDriver;
+          return true;
+        }).map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id as Tab)}
+            className={cn(
+              "flex flex-col items-center gap-1 px-5 py-2.5 rounded-2xl transition-all",
+              activeTab === tab.id 
+                ? "bg-indigo-600 text-white shadow-lg shadow-indigo-200" 
+                : "text-slate-400 hover:text-slate-600"
+            )}
+          >
+            <tab.icon className="w-5 h-5" />
+            <span className="text-[10px] font-bold uppercase tracking-wider">{tab.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      {/* Main Content */}
+      <main className="max-w-7xl mx-auto px-4 py-12 flex flex-col items-center">
+        <AnimatePresence mode="wait">
+          {activeTab === 'register' && (
+            <motion.div
+              key="register"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="w-full flex justify-center"
+            >
+              <RegistrationForm />
+            </motion.div>
+          )}
+
+          {activeTab === 'driver' && (
+            <motion.div
+              key="driver"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="w-full flex flex-col items-center"
+            >
+              {isAuthLoading ? (
+                <div className="flex flex-col items-center justify-center p-20">
+                  <Loader2 className="w-12 h-12 text-indigo-600 animate-spin mb-4" />
+                  <p className="text-slate-500 font-medium">กำลังตรวจสอบสิทธิ์...</p>
+                </div>
+              ) : isDriver ? (
+                <DriverDashboard profile={userProfile!} />
+              ) : (
+                <div className="max-w-md w-full bg-white p-12 rounded-3xl shadow-2xl border border-slate-100 text-center space-y-6">
+                  <div className="w-20 h-20 bg-indigo-100 rounded-3xl flex items-center justify-center mx-auto text-indigo-600">
+                    <ShieldCheck className="w-10 h-10" />
+                  </div>
+                  <div className="space-y-2">
+                    <h2 className="text-2xl font-black text-slate-900">Access Restricted</h2>
+                    <p className="text-slate-500 text-sm">
+                      Only authorized drivers can access this dashboard. 
+                      Please contact Niti Nopmak to be added to the official driver fleet.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          )}
+          {activeTab === 'admin' && (
+            <motion.div
+              key="admin"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="w-full flex flex-col items-center"
+            >
+              {isAuthLoading ? (
+                <div className="flex flex-col items-center justify-center p-20">
+                  <Loader2 className="w-12 h-12 text-indigo-600 animate-spin mb-4" />
+                  <p className="text-slate-500 font-medium">กำลังตรวจสอบสิทธิ์...</p>
+                </div>
+              ) : isAdmin ? (
+                <AdminDashboard />
+              ) : (
+                <div className="max-w-md w-full bg-white p-12 rounded-3xl shadow-2xl border border-slate-100 text-center space-y-6">
+                  <div className="w-20 h-20 bg-indigo-100 rounded-3xl flex items-center justify-center mx-auto text-indigo-600">
+                    <ShieldCheck className="w-10 h-10" />
+                  </div>
+                  <div className="space-y-2">
+                    <h2 className="text-2xl font-black text-slate-900">Admin Only</h2>
+                    <p className="text-slate-500">กรุณาเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบเพื่อเข้าถึงข้อมูลการลงทะเบียน</p>
+                  </div>
+                  <button 
+                    onClick={handleSignIn}
+                    disabled={isLoggingIn}
+                    className="w-full py-4 bg-indigo-600 text-white rounded-2xl font-bold text-lg hover:bg-indigo-700 transition-all shadow-xl shadow-indigo-100 flex items-center justify-center gap-3 disabled:opacity-50"
+                  >
+                    {isLoggingIn ? <Loader2 className="w-6 h-6 animate-spin" /> : <LogIn className="w-6 h-6" />}
+                    {isLoggingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วย Google'}
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          )}
+
+          {activeTab === 'docs' && (
+            <motion.div
+              key="docs"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="w-full flex justify-center"
+            >
+              <Documentation />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </main>
+
+      {/* Footer */}
+      <footer className="py-12 border-t border-slate-200 text-center">
+        <p className="text-slate-400 text-sm font-medium">
+          &copy; 2026 Base HIB Hatyai Logistics. All rights reserved.
+        </p>
+      </footer>
+      <Modal 
+        isOpen={modal.isOpen}
+        onClose={() => setModal(prev => ({ ...prev, isOpen: false }))}
+        title={modal.title}
+        message={modal.message}
+        type={modal.type}
+        showCancel={false}
+      />
+    </div>
+    </ErrorBoundary>
+  );
+}

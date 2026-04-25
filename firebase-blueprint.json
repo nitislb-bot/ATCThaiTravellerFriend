@@ -1,0 +1,157 @@
+{
+  "entities": {
+    "Registration": {
+      "title": "Employee Transportation Ticket",
+      "description": "Information for employee transportation booking",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "destination": { "type": "string" },
+        "travelDate": { "type": "string", "format": "date" },
+        "location": {
+          "type": "object",
+          "properties": {
+            "latitude": { "type": "number" },
+            "longitude": { "type": "number" }
+          }
+        },
+        "pickupPoint": { "type": "string" },
+        "vehicleAssigned": { "type": "string" },
+        "status": { "type": "string" },
+        "driverName": { "type": "string" },
+        "driverPhone": { "type": "string" },
+        "delayMessage": { "type": "string" },
+        "pickedUpAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "phoneNumber", "destination", "travelDate", "status"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "User account information and roles",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "user", "driver"] },
+        "driverId": { "type": "string" },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "DriverApplication": {
+      "title": "Driver Application",
+      "description": "Application for driver and vehicle registration",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "driverName": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "experience": { "type": "string" },
+        "vehiclePlate": { "type": "string" },
+        "vehicleType": { "type": "string" },
+        "vehicleCapacity": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "driverName", "phoneNumber", "vehiclePlate", "status"]
+    },
+    "DriverLocation": {
+      "title": "Driver Real-time Location",
+      "description": "Current GPS coordinates of active drivers",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string" },
+        "driverName": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "lastUpdate": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["online", "offline", "on_trip"] }
+      },
+      "required": ["driverId", "driverName", "lat", "lng", "lastUpdate", "status"]
+    },
+    "PickupPoint": {
+      "title": "Pickup Point",
+      "description": "Location for employee pickup",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "defaultDriverId": { "type": "string", "description": "ID of the regular driver for this route" }
+      },
+      "required": ["name", "lat", "lng"]
+    },
+    "Driver": {
+      "title": "Driver",
+      "description": "Registered driver information",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "inactive"] }
+      },
+      "required": ["name", "phone", "status"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Registered vehicle information",
+      "type": "object",
+      "properties": {
+        "plateNumber": { "type": "string" },
+        "type": { "type": "string" },
+        "capacity": { "type": "number" }
+      },
+      "required": ["plateNumber", "type", "capacity"]
+    },
+    "Destination": {
+      "title": "Destination Base",
+      "description": "Base location for employee drop-off",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" }
+      },
+      "required": ["name", "lat", "lng"]
+    }
+  },
+  "firestore": {
+    "/registrations/{registrationId}": {
+      "schema": "Registration",
+      "description": "Collection of employee registrations"
+    },
+    "/pickupPoints/{pointId}": {
+      "schema": "PickupPoint",
+      "description": "Collection of managed pickup points"
+    },
+    "/drivers/{driverId}": {
+      "schema": "Driver",
+      "description": "Collection of registered drivers"
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": "Vehicle",
+      "description": "Collection of registered vehicles"
+    },
+    "/destinations/{destId}": {
+      "schema": "Destination",
+      "description": "Collection of base destinations"
+    },
+    "/driverLocations/{driverId}": {
+      "schema": "DriverLocation",
+      "description": "Real-time location of drivers"
+    },
+    "/userProfiles/{uid}": {
+      "schema": "UserProfile",
+      "description": "User account and role data"
+    },
+    "/driverApplications/{appId}": {
+      "schema": "DriverApplication",
+      "description": "Driver and vehicle registration applications"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "SBS Transportation support",
+  "description": "Smart transportation management for SLB employees in Songkhla with automated pickup point clustering and vehicle assignment.",
+  "requestFramePermissions": ["geolocation"]
+}

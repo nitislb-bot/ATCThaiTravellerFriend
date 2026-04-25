@@ -1,0 +1,181 @@
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: registrations
+// Document ID: auto-generated
+// Fields:
+//   - uid: string (required)
+//   - fullName: string (required, 1-100 chars)
+//   - phoneNumber: string (required, 10-15 chars)
+//   - destination: string (required, 'SLB HIB base' or 'SLB SIB base')
+//   - travelDate: string (required, ISO date)
+//   - location: map (optional)
+//     - latitude: number
+//     - longitude: number
+//   - pickupPoint: string (optional)
+//   - pickupTime: string (optional)
+//   - vehicleAssigned: string (optional)
+//   - status: string (required)
+//   - createdAt: timestamp (required)
+//
+// ===============================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function getProfile() {
+      return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.email.toLower() == "nitislb@gmail.com" ||
+        (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) && getProfile().role == 'admin')
+      );
+    }
+
+    function isDriver() {
+      return isAuthenticated() && (
+        isAdmin() || (
+          exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+          getProfile().role == 'driver' && 
+          getProfile().approvalStatus == 'approved'
+        )
+      );
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isValidUserProfile(data) {
+      let requiredFields = ['uid', 'email', 'role'];
+      let validRoles = ['admin', 'user', 'driver'];
+      let validStatuses = ['pending', 'approved', 'rejected'];
+      return data.keys().hasAll(requiredFields) &&
+             data.uid is string &&
+             data.email is string &&
+             data.role in validRoles &&
+             (!('driverId' in data) || data.driverId is string) &&
+             (!('approvalStatus' in data) || data.approvalStatus in validStatuses);
+    }
+
+    function isValidDriverApplication(data) {
+      let requiredFields = ['uid', 'email', 'driverName', 'phoneNumber', 'vehiclePlate', 'status', 'createdAt'];
+      let validStatuses = ['pending', 'approved', 'rejected'];
+      return data.keys().hasAll(requiredFields) &&
+             data.uid is string &&
+             data.email is string &&
+             data.driverName is string &&
+             data.phoneNumber is string &&
+             data.vehiclePlate is string &&
+             data.status in validStatuses &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidRegistration(data) {
+      let requiredFields = ['uid', 'fullName', 'phoneNumber', 'destination', 'travelDate', 'status', 'createdAt'];
+      let validStatuses = ['pending', 'verified', 'acknowledged', 'assigned', 'en_route', 'completed', 'cancelled', 'rejected'];
+      
+      return data.keys().hasAll(requiredFields) &&
+             data.uid is string &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+             data.phoneNumber is string && data.phoneNumber.size() >= 10 && data.phoneNumber.size() <= 15 &&
+             data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 100 &&
+             data.travelDate is string &&
+             data.status in validStatuses &&
+             (!('pickupPoint' in data) || data.pickupPoint is string) &&
+             (!('pickupTime' in data) || data.pickupTime is string) &&
+             (!('vehicleAssigned' in data) || data.vehicleAssigned is string) &&
+             (!('driverName' in data) || data.driverName is string) &&
+             (!('driverPhone' in data) || data.driverPhone is string) &&
+             (!('delayMessage' in data) || data.delayMessage is string) &&
+             (!('pickedUpAt' in data) || data.pickedUpAt is timestamp || data.pickedUpAt == null) &&
+             (!('completedAt' in data) || data.completedAt is timestamp || data.completedAt == null) &&
+             data.createdAt is timestamp;
+    }
+
+    match /registrations/{registrationId} {
+      // Allow authenticated users to create a registration
+      allow create: if isAuthenticated() && isValidRegistration(request.resource.data) && request.resource.data.uid == request.auth.uid;
+      
+      // Only admins can read all, users can read their own, drivers can read assigned
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid) || (isDriver() && (resource.data.driverName != null || resource.data.driverId == request.auth.token.email.lower()));
+      
+      // Admins can delete
+      allow delete: if isAdmin();
+      
+      // Admins can update anything. Users can only acknowledge their own. Drivers can update status and timestamps.
+      allow update: if (isAdmin() && isValidRegistration(request.resource.data)) || 
+        (isAuthenticated() && resource.data.uid == request.auth.uid && 
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+         request.resource.data.status == 'acknowledged' &&
+         isValidRegistration(request.resource.data)) ||
+        (isDriver() && 
+         request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'pickedUpAt', 'completedAt']) &&
+         isValidRegistration(request.resource.data));
+    }
+
+    match /userProfiles/{uid} {
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow create: if isAuthenticated() && request.auth.uid == uid && 
+                    isValidUserProfile(request.resource.data) &&
+                    (request.resource.data.role == 'user' || 
+                     (request.resource.data.role == 'admin' && isAdmin()) ||
+                     (request.resource.data.role == 'driver' && exists(/databases/$(database)/documents/invitedDrivers/$(request.auth.token.email.lower()))));
+      allow update: if isAdmin() || 
+                    (isAuthenticated() && request.auth.uid == uid && 
+                     isValidUserProfile(request.resource.data) &&
+                     (request.resource.data.role == 'driver' || request.resource.data.role == resource.data.role));
+    }
+
+    match /driverLocations/{driverId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && (request.auth.uid == driverId || request.auth.token.email.toLower() == driverId.toLower());
+    }
+
+    match /driverApplications/{appId} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid);
+      allow create: if isAuthenticated() && isValidDriverApplication(request.resource.data) && request.resource.data.uid == request.auth.uid;
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && request.auth.uid == userId;
+      allow write: if isAdmin();
+    }
+
+    match /pickupPoints/{pointId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /drivers/{driverId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /vehicles/{vehicleId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /destinations/{destId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /invitedDrivers/{email} {
+      allow read: if isAuthenticated() && (isAdmin() || request.auth.token.email.toLower() == email.toLower());
+      allow write: if isAdmin();
+    }
+  }
+}

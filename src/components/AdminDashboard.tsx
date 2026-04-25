@@ -1,0 +1,2962 @@
+import React, { useEffect, useState } from 'react';
+import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { db, auth } from '../firebase';
+import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication } from '../types';
+import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { motion, AnimatePresence } from 'motion/react';
+import { signOut, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import { cn, handleFirestoreError, OperationType } from '../lib/utils';
+import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
+import L from 'leaflet';
+import { addDoc, setDoc } from 'firebase/firestore';
+import { format, addYears } from 'date-fns';
+import { th } from 'date-fns/locale';
+import Modal from './Modal';
+import PromptModal from './PromptModal';
+import FleetAssistant from './FleetAssistant';
+import { Search, ChevronDown, Sparkles } from 'lucide-react';
+
+interface DriverSelectorProps {
+  drivers: Driver[];
+  selectedDriverId?: string;
+  onSelect: (driverId: string) => void;
+  workload: Record<string, number>;
+  placeholder?: string;
+  recommendedDriverId?: string;
+  className?: string;
+}
+
+function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeholder = "Select Driver", recommendedDriverId, className }: DriverSelectorProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  
+  const selectedDriver = drivers.find(d => d.id === selectedDriverId);
+  
+  const filteredDrivers = drivers.filter(d => 
+    d.name.toLowerCase().includes(search.toLowerCase()) || 
+    d.phone.includes(search)
+  );
+
+  return (
+    <div className={cn("relative", className)}>
+      <button
+        type="button"
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between gap-2 px-2 py-1 text-[10px] border border-gray-200 rounded bg-white hover:bg-gray-50 transition-all"
+      >
+        <span className={cn("truncate", !selectedDriver && "text-gray-400")}>
+          {selectedDriver ? `${selectedDriver.name} (${workload[selectedDriver.id!] || 0})` : placeholder}
+        </span>
+        <ChevronDown className={cn("w-3 h-3 text-gray-400 transition-transform", isOpen && "rotate-180")} />
+      </button>
+
+      <AnimatePresence>
+        {isOpen && (
+          <>
+            <div 
+              className="fixed inset-0 z-[60]" 
+              onClick={() => setIsOpen(false)} 
+            />
+            <motion.div
+              initial={{ opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              className="absolute left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl z-[70] overflow-hidden min-w-[180px]"
+            >
+              <div className="p-2 border-b border-gray-100 bg-gray-50">
+                <div className="relative">
+                  <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-400" />
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="Search driver..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="w-full pl-7 pr-2 py-1 text-[10px] border border-gray-200 rounded-lg focus:ring-1 focus:ring-indigo-500 outline-none"
+                  />
+                </div>
+              </div>
+              <div className="max-h-[200px] overflow-y-auto">
+                <button
+                  onClick={() => {
+                    onSelect("");
+                    setIsOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 text-[10px] text-gray-500 hover:bg-gray-50 border-b border-gray-50"
+                >
+                  Clear Assignment
+                </button>
+                {filteredDrivers.map(driver => (
+                  <button
+                    key={driver.id}
+                    onClick={() => {
+                      onSelect(driver.id!);
+                      setIsOpen(false);
+                    }}
+                    className={cn(
+                      "w-full text-left px-3 py-2 text-[10px] hover:bg-indigo-50 flex items-center justify-between transition-colors",
+                      selectedDriverId === driver.id && "bg-indigo-50 text-indigo-600 font-bold",
+                      recommendedDriverId === driver.id && "border-l-2 border-amber-400 bg-amber-50/30"
+                    )}
+                  >
+                    <div className="flex flex-col">
+                      <div className="flex items-center gap-1">
+                        <span className="font-bold">{driver.name}</span>
+                        {recommendedDriverId === driver.id && (
+                          <span className="text-[8px] bg-amber-100 text-amber-700 px-1 rounded flex items-center gap-0.5">
+                            <ShieldCheck className="w-2 h-2" /> Recommended
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[8px] text-gray-400">{driver.phone}</span>
+                    </div>
+                    <div className={cn(
+                      "px-1.5 py-0.5 rounded-full text-[8px] font-black",
+                      (workload[driver.id!] || 0) > 10 ? "bg-red-100 text-red-600" : "bg-indigo-100 text-indigo-600"
+                    )}>
+                      {workload[driver.id!] || 0} Pax
+                    </div>
+                  </button>
+                ))}
+                {filteredDrivers.length === 0 && (
+                  <div className="px-3 py-4 text-center text-[10px] text-gray-400">
+                    No drivers found
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+import { DESTINATIONS, VEHICLE_TYPES } from '../constants';
+
+// Fix Leaflet default icon issue
+// @ts-ignore
+import icon from 'leaflet/dist/images/marker-icon.png';
+// @ts-ignore
+import iconShadow from 'leaflet/dist/images/marker-shadow.png';
+
+let DefaultIcon = L.icon({
+    iconUrl: icon,
+    shadowUrl: iconShadow,
+    iconSize: [25, 41],
+    iconAnchor: [12, 41]
+});
+
+// Custom icon for Pickup Points
+const PickupIcon = L.divIcon({
+  className: 'custom-div-icon',
+  html: `<div style="background-color: #4f46e5; width: 30px; height: 30px; border-radius: 50%; border: 3px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.3); display: flex; items-center; justify-content: center; color: white;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></div>`,
+  iconSize: [30, 30],
+  iconAnchor: [15, 30]
+});
+
+const DestinationIcon = L.divIcon({
+  className: 'dest-icon',
+  html: `<div style="background-color: #ef4444; width: 30px; height: 30px; border-radius: 50%; border: 3px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.3); display: flex; items-center; justify-content: center; color: white;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg></div>`,
+  iconSize: [30, 30],
+  iconAnchor: [15, 30]
+});
+
+// Function to get color for pickup point
+const getPointColor = (pointName: string, pickupPoints: PickupPoint[]) => {
+  const index = pickupPoints.findIndex(p => p.name === pointName);
+  const colors = ['#4f46e5', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
+  return colors[index % colors.length] || '#6366f1';
+};
+
+L.Marker.prototype.options.icon = DefaultIcon;
+
+// Helper to center map
+function ChangeView({ center, zoom }: { center: [number, number], zoom: number }) {
+  const map = useMap();
+  useEffect(() => {
+    if (map && center) {
+      map.setView(center, zoom);
+    }
+  }, [map, center, zoom]);
+  return null;
+}
+
+// Map Events for adding points
+function MapEvents({ onMapClick, enabled }: { onMapClick: (lat: number, lng: number) => void, enabled: boolean }) {
+  useMapEvents({
+    click(e) {
+      if (enabled) {
+        onMapClick(e.latlng.lat, e.latlng.lng);
+      }
+    },
+  });
+  return null;
+}
+
+const DriverCarIcon = L.divIcon({
+  className: 'driver-car-icon',
+  html: `<div style="background-color: #3b82f6; width: 30px; height: 30px; border-radius: 50%; border: 2px solid white; box-shadow: 0 4px 6px rgba(0,0,0,0.2); display: flex; align-items: center; justify-content: center; color: white;">
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-1.1 0-2 .9-2 2v7c0 1.1.9 2 2 2h10"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></svg>
+  </div>`,
+  iconSize: [30, 30],
+  iconAnchor: [15, 15]
+});
+
+export default function AdminDashboard() {
+  const [registrations, setRegistrations] = useState<Registration[]>([]);
+  const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
+  const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [destinations, setDestinations] = useState<DestinationBase[]>([]);
+  const [driverLocations, setDriverLocations] = useState<DriverLocation[]>([]);
+  const [driverApplications, setDriverApplications] = useState<DriverApplication[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [showAllDates, setShowAllDates] = useState(false);
+  const [showMap, setShowMap] = useState(true);
+  const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings'>('daily');
+  const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(auth.currentUser);
+  const isSuperAdmin = currentUser?.email?.toLowerCase() === "nitislb@gmail.com";
+  const [isEditingPoints, setIsEditingPoints] = useState(false);
+  const [isEditingDestinations, setIsEditingDestinations] = useState(false);
+  const [mapCenter, setMapCenter] = useState<[number, number]>([7.0089, 100.4747]);
+  const [mapZoom, setMapZoom] = useState(13);
+  const [viewingApp, setViewingApp] = useState<DriverApplication | null>(null);
+  const [localTimes, setLocalTimes] = useState<Record<string, string>>({});
+  const [showAddPointForm, setShowAddPointForm] = useState(false);
+  const [newPoint, setNewPoint] = useState({ name: '', lat: '', lng: '', defaultDriverId: '' });
+  const [showAddDestForm, setShowAddDestForm] = useState(false);
+  const [newDest, setNewDest] = useState({ name: '', description: '', lat: '', lng: '' });
+  const [showAddDriverForm, setShowAddDriverForm] = useState(false);
+  const [newDriver, setNewDriver] = useState({ name: '', phone: '', email: '' });
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [isInviting, setIsInviting] = useState(false);
+  const [showAddVehicleForm, setShowAddVehicleForm] = useState(false);
+  const [newVehicle, setNewVehicle] = useState({ plateNumber: '', type: '', capacity: '' });
+  const [showTripSummary, setShowTripSummary] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [showFleetAssistant, setShowFleetAssistant] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [promptModal, setPromptModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    placeholder?: string;
+    initialValue?: string;
+    confirmText?: string;
+    type?: 'text' | 'textarea';
+    icon?: 'message' | 'edit' | 'point';
+    onConfirm: (value: string) => void;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmText?: string;
+    onConfirm: () => void;
+    showCancel?: boolean;
+    type?: 'danger' | 'info' | 'success' | 'warning';
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+    showCancel: true,
+    type: 'info',
+  });
+
+  const askConfirmation = (title: string, message: string, onConfirm: () => void) => {
+    setConfirmModal({
+      isOpen: true,
+      title,
+      message,
+      confirmText: 'Confirm Delete',
+      onConfirm: () => {
+        onConfirm();
+        setConfirmModal(prev => ({ ...prev, isOpen: false }));
+      },
+      showCancel: true,
+      type: 'danger',
+    });
+  };
+
+  const showAlert = (title: string, message: string) => {
+    setConfirmModal({
+      isOpen: true,
+      title,
+      message,
+      confirmText: 'OK',
+      onConfirm: () => setConfirmModal(prev => ({ ...prev, isOpen: false })),
+      showCancel: false,
+      type: 'info',
+    });
+  };
+
+  // Helper to extract capacity from vehicle string
+  const getCapacity = (vehicleStr: string) => {
+    // Check if it's a registered vehicle first
+    const registeredVehicle = vehicles.find(v => vehicleStr.includes(v.plateNumber));
+    if (registeredVehicle) return registeredVehicle.capacity;
+
+    // Check for general types like "Sedan (4)"
+    const match = vehicleStr.match(/\((\d+)\)/);
+    if (match) return parseInt(match[1]);
+
+    // Defaults
+    if (vehicleStr.includes('Sedan')) return 4;
+    if (vehicleStr.includes('Van')) return 11;
+    if (vehicleStr.includes('Bus')) return 32;
+    
+    return 32; // Default fallback
+  };
+
+  // Grouping logic for Admin
+  const filteredRegs = registrations.filter(r => showAllDates || r.travelDate.startsWith(selectedDate));
+  const historyRegs = registrations.filter(r => {
+    const travelDate = new Date(r.travelDate);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return travelDate < today;
+  }).sort((a, b) => new Date(b.travelDate).getTime() - new Date(a.travelDate).getTime());
+  
+  const driverWorkload = drivers.reduce((acc, driver) => {
+    const count = filteredRegs.filter(r => r.driverName === driver.name).length;
+    acc[driver.id!] = count;
+    return acc;
+  }, {} as Record<string, number>);
+
+  const groups = filteredRegs.reduce((acc, reg) => {
+    const key = `${reg.pickupPoint}-${reg.destination}`;
+    if (!acc[key]) {
+      acc[key] = {
+        point: reg.pickupPoint,
+        destination: reg.destination,
+        count: 0,
+        regs: [],
+        vehicle: reg.vehicleAssigned || 'Pending Assignment',
+        driver: reg.driverName || 'No Driver',
+        driverPhone: reg.driverPhone || ''
+      };
+    }
+    acc[key].count++;
+    acc[key].regs.push(reg);
+    
+    // If we find a specific vehicle/driver, update it (preferring specific over pending)
+    if (reg.vehicleAssigned && reg.vehicleAssigned !== 'Pending Assignment') {
+      acc[key].vehicle = reg.vehicleAssigned;
+    }
+    if (reg.driverName) {
+      acc[key].driver = reg.driverName;
+      acc[key].driverPhone = reg.driverPhone || '';
+    }
+    
+    return acc;
+  }, {} as Record<string, { 
+    point: string; 
+    destination: string; 
+    count: number; 
+    regs: Registration[];
+    vehicle: string;
+    driver: string;
+    driverPhone: string;
+  }>);
+
+  useEffect(() => {
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+    });
+    return () => unsubscribeAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) {
+      console.log('No user logged in, skipping fetch');
+      setLoading(false);
+      return;
+    }
+
+    console.log('Fetching data for user:', currentUser.email);
+
+    // Fetch Registrations
+    const qRegs = query(collection(db, 'registrations'), orderBy('travelDate', 'asc'));
+    const unsubRegs = onSnapshot(qRegs, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as Registration[];
+      setRegistrations(data);
+      setLoading(false);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'registrations');
+    });
+
+    // Fetch Pickup Points
+    const qPoints = query(collection(db, 'pickupPoints'));
+    const unsubPoints = onSnapshot(qPoints, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as PickupPoint[];
+      setPickupPoints(data);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'pickupPoints');
+    });
+
+    // Fetch Drivers
+    const qDrivers = query(collection(db, 'drivers'));
+    const unsubDrivers = onSnapshot(qDrivers, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as Driver[];
+      setDrivers(data);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'drivers');
+    });
+
+    // Fetch Vehicles
+    const qVehicles = query(collection(db, 'vehicles'));
+    const unsubVehicles = onSnapshot(qVehicles, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as Vehicle[];
+      setVehicles(data);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'vehicles');
+    });
+
+    // Fetch Destinations
+    const qDestinations = query(collection(db, 'destinations'));
+    const unsubDestinations = onSnapshot(qDestinations, async (snapshot) => {
+      if (snapshot.empty) {
+        // Initialize with default values if empty
+        console.log('Initializing destinations...');
+        for (const dest of DESTINATIONS) {
+          try {
+            await addDoc(collection(db, 'destinations'), dest);
+          } catch (err) {
+            console.error('Error initializing destination:', err);
+          }
+        }
+      } else {
+        const data = snapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data()
+        })) as DestinationBase[];
+        setDestinations(data);
+      }
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'destinations');
+    });
+
+    // Fetch Driver Locations
+    const qLocations = query(collection(db, 'driverLocations'));
+    const unsubLocations = onSnapshot(qLocations, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        ...doc.data()
+      })) as unknown as DriverLocation[];
+      setDriverLocations(data);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'driverLocations');
+    });
+
+    // Fetch Driver Applications
+    const qApps = query(collection(db, 'driverApplications'), orderBy('createdAt', 'desc'));
+    const unsubApps = onSnapshot(qApps, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as DriverApplication[];
+      setDriverApplications(data);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'driverApplications');
+    });
+
+    return () => {
+      unsubRegs();
+      unsubPoints();
+      unsubDrivers();
+      unsubVehicles();
+      unsubDestinations();
+      unsubLocations();
+      unsubApps();
+    };
+  }, [currentUser]);
+
+  const handleAddPickupPoint = async (lat: number, lng: number) => {
+    setPromptModal({
+      isOpen: true,
+      title: 'New Pickup Point',
+      message: `Set a name for the point at ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+      placeholder: 'e.g. Building A Entrance',
+      icon: 'point',
+      onConfirm: async (name) => {
+        try {
+          await addDoc(collection(db, 'pickupPoints'), { name, lat, lng });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, 'pickupPoints');
+        }
+      }
+    });
+  };
+
+  const handleAddDestination = async (lat: number, lng: number) => {
+    setPromptModal({
+      isOpen: true,
+      title: 'New Destination',
+      message: `Set a name for the destination at ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+      placeholder: 'e.g. SLB HIB Base',
+      icon: 'point',
+      onConfirm: async (name) => {
+        try {
+          await addDoc(collection(db, 'destinations'), { name, lat, lng });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, 'destinations');
+        }
+      }
+    });
+  };
+
+  const handleAddPickupPointManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const lat = parseFloat(newPoint.lat);
+    const lng = parseFloat(newPoint.lng);
+    
+    if (!newPoint.name || isNaN(lat) || isNaN(lng)) {
+      showAlert('Invalid Input', 'Please enter a valid name and coordinates.');
+      return;
+    }
+
+    try {
+      await addDoc(collection(db, 'pickupPoints'), { 
+        name: newPoint.name, 
+        lat, 
+        lng,
+        defaultDriverId: newPoint.defaultDriverId || null
+      });
+      setShowAddPointForm(false);
+      setNewPoint({ name: '', lat: '', lng: '', defaultDriverId: '' });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'pickupPoints');
+    }
+  };
+
+  const handleAddDestinationManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const lat = parseFloat(newDest.lat);
+    const lng = parseFloat(newDest.lng);
+    
+    if (!newDest.name || isNaN(lat) || isNaN(lng)) {
+      showAlert('Invalid Input', 'Please enter a valid name and coordinates.');
+      return;
+    }
+
+    try {
+      await addDoc(collection(db, 'destinations'), { 
+        name: newDest.name, 
+        description: newDest.description,
+        lat, 
+        lng 
+      });
+      setShowAddDestForm(false);
+      setNewDest({ name: '', description: '', lat: '', lng: '' });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'destinations');
+    }
+  };
+
+  const handleUpdatePickupPoint = async (id: string, lat: number, lng: number) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'pickupPoints', id), { lat, lng });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `pickupPoints/${id}`);
+    }
+  };
+
+  const handleSetDefaultDriver = async (pointId: string, driverId: string) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'pickupPoints', pointId), { defaultDriverId: driverId });
+      showAlert("Success", "Regular driver assigned to this route.");
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `pickupPoints/${pointId}`);
+    }
+  };
+
+  const handleUpdateDestination = async (id: string, lat: number, lng: number) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'destinations', id), { lat, lng });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `destinations/${id}`);
+    }
+  };
+
+  const handleDownloadExcel = () => {
+    try {
+      // Prepare data for export
+      const exportData = registrations.map(reg => ({
+        'Full Name': reg.fullName,
+        'Phone Number': reg.phoneNumber,
+        'Destination': reg.destination,
+        'Travel Date': reg.travelDate,
+        'Pickup Point': reg.pickupPoint,
+        'Pickup Time': reg.pickupTime || '-',
+        'Vehicle': reg.vehicleAssigned || 'Pending',
+        'Driver': reg.driverName || '-',
+        'Driver Phone': reg.driverPhone || '-',
+        'Status': reg.status,
+        'Created At': reg.createdAt ? format(reg.createdAt.toDate(), 'yyyy-MM-dd HH:mm:ss') : '-'
+      }));
+
+      // Create worksheet
+      const ws = XLSX.utils.json_to_sheet(exportData);
+      
+      // Create workbook
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Registrations');
+
+      // Generate filename with current date
+      const fileName = `SBS_Logistics_Data_${format(new Date(), 'yyyy-MM-dd_HHmm')}.xlsx`;
+
+      // Download file
+      XLSX.writeFile(wb, fileName);
+      
+      showAlert('Download Success', 'ไฟล์ข้อมูลถูกดาวน์โหลดเรียบร้อยแล้ว (Data downloaded successfully)');
+    } catch (error) {
+      console.error('Export error:', error);
+      showAlert('Download Failed', 'ไม่สามารถดาวน์โหลดข้อมูลได้ (Could not download data)');
+    }
+  };
+
+  const handleDeletePickupPoint = async (id: string) => {
+    askConfirmation(
+      'Delete Pickup Point',
+      'Are you sure you want to delete this pickup point? This action cannot be undone.',
+      async () => {
+        try {
+          await deleteDoc(firestoreDoc(db, 'pickupPoints', id));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `pickupPoints/${id}`);
+        }
+      }
+    );
+  };
+
+  const handleDeleteDestination = async (id: string) => {
+    askConfirmation(
+      'Delete Destination',
+      'Are you sure you want to delete this destination? This action cannot be undone.',
+      async () => {
+        try {
+          await deleteDoc(firestoreDoc(db, 'destinations', id));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `destinations/${id}`);
+        }
+      }
+    );
+  };
+
+  const handleRenamePickupPoint = async (id: string, oldName: string) => {
+    setPromptModal({
+      isOpen: true,
+      title: 'Rename Pickup Point',
+      message: 'Enter a new name for this pickup point.',
+      initialValue: oldName,
+      icon: 'edit',
+      onConfirm: async (newName) => {
+        if (!newName || newName === oldName) return;
+        try {
+          await updateDoc(firestoreDoc(db, 'pickupPoints', id), { name: newName });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `pickupPoints/${id}`);
+        }
+      }
+    });
+  };
+
+  const handleRenameDestination = async (id: string, oldName: string) => {
+    setPromptModal({
+      isOpen: true,
+      title: 'Rename Destination',
+      message: 'Enter a new name for this destination.',
+      initialValue: oldName,
+      icon: 'edit',
+      onConfirm: async (newName) => {
+        if (!newName || newName === oldName) return;
+        try {
+          await updateDoc(firestoreDoc(db, 'destinations', id), { name: newName });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `destinations/${id}`);
+        }
+      }
+    });
+  };
+
+  const handleEditDestCoords = (id: string, currentLat: number, currentLng: number) => {
+    setPromptModal({
+      isOpen: true,
+      title: 'Edit Destination Coordinates',
+      message: 'Enter coordinates in format: lat, lng',
+      initialValue: `${currentLat}, ${currentLng}`,
+      placeholder: 'e.g. 7.0089, 100.4747',
+      confirmText: 'Update Coordinates',
+      icon: 'point',
+      onConfirm: async (value) => {
+        const [latStr, lngStr] = value.split(',').map(s => s.trim());
+        const lat = parseFloat(latStr);
+        const lng = parseFloat(lngStr);
+        if (isNaN(lat) || isNaN(lng)) {
+          showAlert('Invalid Input', 'Please enter valid coordinates.');
+          return;
+        }
+        try {
+          await updateDoc(firestoreDoc(db, 'destinations', id), { lat, lng });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `destinations/${id}`);
+        }
+      }
+    });
+  };
+
+  const handleVehicleUpdate = async (id: string, vehicle: string) => {
+    if (vehicle !== 'Pending Assignment') {
+      const reg = registrations.find(r => r.id === id);
+      if (reg) {
+        const groupKey = `${reg.pickupPoint}-${reg.destination}`;
+        const group = groups[groupKey];
+        const capacity = getCapacity(vehicle);
+        
+        if (group && group.count > capacity) {
+          showAlert(
+            'Capacity Warning', 
+            `จำนวนผู้โดยสารในกลุ่มนี้ (${group.count} คน) เกินความจุของรถ (${capacity} ที่นั่ง) กรุณาเลือกประเภทรถที่เหมาะสม (Group size ${group.count} exceeds vehicle capacity ${capacity}. Please select a larger vehicle.)`
+          );
+          return;
+        }
+      }
+    }
+    try {
+      await updateDoc(firestoreDoc(db, 'registrations', id), { 
+        vehicleAssigned: vehicle, 
+        status: vehicle === 'Pending Assignment' ? 'pending' : 'assigned' 
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+    }
+  };
+
+  const handleVerify = async (id: string, pickupTime: string) => {
+    if (!pickupTime) {
+      showAlert('Missing Information', 'กรุณาระบุเวลารถออก (Please specify pickup time)');
+      return;
+    }
+    
+    const reg = registrations.find(r => r.id === id);
+    let autoVehicle = reg?.vehicleAssigned || 'Pending Assignment';
+    let autoDriverName = reg?.driverName || 'No Driver';
+    let autoDriverPhone = reg?.driverPhone || '';
+
+    // Auto-assign logic if not already assigned
+    if (reg && (autoVehicle === 'Pending Assignment' || autoDriverName === 'No Driver')) {
+      // 1. Check for Pickup Point Default Driver
+      const point = pickupPoints.find(p => p.name === reg.pickupPoint);
+      if (point?.defaultDriverId && autoDriverName === 'No Driver') {
+        const defaultDriver = drivers.find(d => d.id === point.defaultDriverId);
+        if (defaultDriver) {
+          autoDriverName = defaultDriver.name;
+          autoDriverPhone = defaultDriver.phone;
+        }
+      }
+
+      // 2. Check for Group Assignment (overrides point default if group is specifically assigned)
+      const groupKey = `${reg.pickupPoint}-${reg.destination}`;
+      const group = groups[groupKey];
+      
+      if (group) {
+        // If the group already has a vehicle/driver assigned, use it
+        if (group.vehicle !== 'Pending Assignment') autoVehicle = group.vehicle as any;
+        if (group.driver !== 'No Driver') {
+          autoDriverName = group.driver;
+          autoDriverPhone = group.driverPhone;
+        }
+        
+        // If still pending, suggest based on count
+        if (autoVehicle === 'Pending Assignment') {
+          autoVehicle = group.count <= 4 ? 'Sedan (4)' : group.count <= 11 ? 'Van (11)' : 'Bus (32)';
+        }
+      }
+    }
+
+    try {
+      await updateDoc(firestoreDoc(db, 'registrations', id), { 
+        status: 'verified',
+        pickupTime: pickupTime,
+        vehicleAssigned: autoVehicle as any,
+        driverName: autoDriverName,
+        driverPhone: autoDriverPhone
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+    }
+  };
+
+  const handleReject = async (id: string) => {
+    askConfirmation(
+      'Reject Registration',
+      'คุณแน่ใจหรือไม่ว่าต้องการปฏิเสธคำขอนี้? (Are you sure you want to reject this request?)',
+      async () => {
+        try {
+          await updateDoc(firestoreDoc(db, 'registrations', id), { 
+            status: 'rejected'
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+        }
+      }
+    );
+  };
+
+  const handlePickupPointUpdate = async (id: string, point: string) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'registrations', id), { 
+        pickupPoint: point
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+    }
+  };
+
+  const handleStatusUpdate = async (id: string, status: string) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'registrations', id), { status });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+    }
+  };
+
+  const handleDriverUpdate = async (id: string, field: 'driverName' | 'driverPhone' | 'delayMessage', value: string) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'registrations', id), { [field]: value });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+    }
+  };
+
+  const handleDriverSelect = async (id: string, driverId: string) => {
+    const driver = drivers.find(d => d.id === driverId);
+    if (!driver) return;
+    try {
+      await updateDoc(firestoreDoc(db, 'registrations', id), { 
+        driverName: driver.name,
+        driverPhone: driver.phone,
+        driverId: driver.id
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+    }
+  };
+
+  const handleGroupDriverUpdate = async (point: string, destination: string, driverId: string) => {
+    const driver = drivers.find(d => d.id === driverId);
+    if (!driver) return;
+    
+    const groupRegs = filteredRegs.filter(r => r.pickupPoint === point && r.destination === destination);
+    
+    try {
+      const promises = groupRegs.map(reg => 
+        updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+          driverName: driver.name,
+          driverPhone: driver.phone,
+          driverId: driver.id
+        })
+      );
+      await Promise.all(promises);
+    } catch (err) {
+      console.error("Error updating group driver:", err);
+      showAlert("Error", "Failed to update group driver.");
+    }
+  };
+
+  const handlePointDriverUpdate = async (pointName: string, driverId: string) => {
+    const driver = drivers.find(d => d.id === driverId);
+    if (!driver) return;
+    
+    const pointRegs = filteredRegs.filter(r => r.pickupPoint === pointName);
+    
+    try {
+      const promises = pointRegs.map(reg => 
+        updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+          driverName: driver.name,
+          driverPhone: driver.phone,
+          driverId: driver.id
+        })
+      );
+      await Promise.all(promises);
+    } catch (err) {
+      console.error("Error updating point driver:", err);
+      showAlert("Error", "Failed to update point driver.");
+    }
+  };
+
+  const handleDestinationDriverUpdate = async (destName: string, driverId: string) => {
+    const driver = drivers.find(d => d.id === driverId);
+    if (!driver) return;
+    
+    const destRegs = filteredRegs.filter(r => r.destination === destName);
+    
+    try {
+      const promises = destRegs.map(reg => 
+        updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+          driverName: driver.name,
+          driverPhone: driver.phone,
+          driverId: driver.id
+        })
+      );
+      await Promise.all(promises);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, "registrations/bulk");
+      showAlert("Error", "Failed to update destination driver.");
+    }
+  };
+
+  const handleDailyDriverUpdate = async (driverId: string) => {
+    if (!driverId) return;
+    const driver = drivers.find(d => d.id === driverId);
+    if (!driver) return;
+
+    askConfirmation(
+      'Assign Driver to All',
+      `Are you sure you want to assign ${driver.name} to ALL registrations for ${selectedDate}?`,
+      async () => {
+        try {
+          const promises = filteredRegs.map(reg => 
+            updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+              driverName: driver.name,
+              driverPhone: driver.phone,
+              driverId: driver.id
+            })
+          );
+          await Promise.all(promises);
+          showAlert("Success", `Assigned ${driver.name} to all registrations for ${selectedDate}.`);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, "registrations/bulk");
+          showAlert("Error", "Failed to update daily driver.");
+        }
+      }
+    );
+  };
+
+  const handleApproveApplication = async (app: DriverApplication) => {
+    try {
+      const now = new Date();
+      const expiryDate = addYears(now, 1);
+
+      // 1. Update Application Status
+      await updateDoc(firestoreDoc(db, 'driverApplications', app.id!), {
+        status: 'approved',
+        approvedAt: serverTimestamp(),
+        expiryDate: expiryDate
+      });
+
+      // 2. Update User Profile
+      await updateDoc(firestoreDoc(db, 'userProfiles', app.uid), {
+        role: 'driver',
+        driverId: app.uid,
+        approvalStatus: 'approved',
+        name: app.driverName,
+        approvedAt: serverTimestamp(),
+        expiryDate: expiryDate
+      });
+
+      // 3. Add to Drivers Collection
+      await setDoc(firestoreDoc(db, 'drivers', app.uid), {
+        name: app.driverName,
+        phone: app.phoneNumber,
+        status: 'active',
+        approvedAt: serverTimestamp(),
+        expiryDate: expiryDate
+      });
+
+      // 4. Add to Vehicles Collection
+      await addDoc(collection(db, 'vehicles'), {
+        plateNumber: app.vehiclePlate,
+        type: app.vehicleType,
+        capacity: app.vehicleCapacity
+      });
+
+      showAlert("Success", `Approved ${app.driverName} as a driver and registered vehicle ${app.vehiclePlate}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `driverApplications/${app.id}`);
+    }
+  };
+
+  const handleRejectApplication = async (app: DriverApplication) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'driverApplications', app.id!), {
+        status: 'rejected'
+      });
+      await updateDoc(firestoreDoc(db, 'userProfiles', app.uid), {
+        approvalStatus: 'rejected'
+      });
+      showAlert("Rejected", `Application for ${app.driverName} has been rejected.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `driverApplications/${app.id}`);
+    }
+  };
+
+  const handleAddDriver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newDriver.name || !newDriver.phone || !newDriver.email) {
+      showAlert('Invalid Input', 'Please enter name, phone number, and gmail address.');
+      return;
+    }
+
+    const cleanEmail = newDriver.email.trim().toLowerCase();
+    
+    try {
+      // 1. Add to 'drivers' collection (for assignments)
+      await setDoc(firestoreDoc(db, 'drivers', cleanEmail), { 
+        name: newDriver.name, 
+        phone: newDriver.phone,
+        email: cleanEmail,
+        status: 'active',
+        addedAt: serverTimestamp()
+      });
+
+      // 2. Add to 'invitedDrivers' collection (for login auto-approval)
+      await setDoc(firestoreDoc(db, 'invitedDrivers', cleanEmail), {
+        email: cleanEmail,
+        name: newDriver.name,
+        phone: newDriver.phone,
+        invitedAt: serverTimestamp()
+      });
+
+      showAlert('Driver Added', `Success! ${newDriver.name} can now log in using ${cleanEmail}`);
+      setShowAddDriverForm(false);
+      setNewDriver({ name: '', phone: '', email: '' });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'drivers');
+    }
+  };
+
+  const handleDeleteDriver = async (id: string) => {
+    askConfirmation(
+      'Delete Driver',
+      'Are you sure you want to delete this driver? This action cannot be undone.',
+      async () => {
+        try {
+          await deleteDoc(firestoreDoc(db, 'drivers', id));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `drivers/${id}`);
+        }
+      }
+    );
+  };
+
+  const handleAddVehicle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const capacity = parseInt(newVehicle.capacity || "0");
+    if (!newVehicle.plateNumber || !newVehicle.type || isNaN(capacity)) {
+      showAlert('Invalid Input', 'Please enter valid vehicle details.');
+      return;
+    }
+    try {
+      await addDoc(collection(db, 'vehicles'), { 
+        plateNumber: newVehicle.plateNumber, 
+        type: newVehicle.type, 
+        capacity 
+      });
+      setShowAddVehicleForm(false);
+      setNewVehicle({ plateNumber: '', type: '', capacity: '' });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'vehicles');
+    }
+  };
+
+  const handleDeleteVehicle = async (id: string) => {
+    askConfirmation(
+      'Delete Vehicle',
+      'Are you sure you want to delete this vehicle? This action cannot be undone.',
+      async () => {
+        try {
+          await deleteDoc(firestoreDoc(db, 'vehicles', id));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `vehicles/${id}`);
+        }
+      }
+    );
+  };
+
+  const handleQuickConfirm = async (reg: Registration) => {
+    if (!reg.id) return;
+    const timeToUse = localTimes[reg.id] || reg.pickupTime;
+    if (!reg.pickupPoint || reg.pickupPoint === 'Pending Admin Assignment') {
+      showAlert('Missing Information', 'กรุณาระบุจุดรับก่อนยืนยัน (Please specify pickup point before confirming)');
+      return;
+    }
+    if (!timeToUse) {
+      showAlert('Missing Information', 'กรุณาระบุเวลารถออกก่อนยืนยัน (Please specify pickup time before confirming)');
+      return;
+    }
+    try {
+      await updateDoc(firestoreDoc(db, 'registrations', reg.id), { 
+        status: 'verified',
+        pickupTime: timeToUse
+      });
+      // Clear local time after successful update
+      setLocalTimes(prev => {
+        const next = { ...prev };
+        delete next[reg.id!];
+        return next;
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${reg.id}`);
+    }
+  };
+
+  const handleReplyMessage = async (id: string) => {
+    setPromptModal({
+      isOpen: true,
+      title: 'Reply to Passenger',
+      message: 'Send a status update or message to the employee.',
+      placeholder: 'e.g. Driver is arriving in 5 minutes...',
+      type: 'textarea',
+      icon: 'message',
+      onConfirm: async (message) => {
+        try {
+          await updateDoc(firestoreDoc(db, 'registrations', id), { 
+            delayMessage: message,
+            status: 'verified'
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+        }
+      }
+    });
+  };
+
+  const handleDelete = async (id: string) => {
+    askConfirmation(
+      'Delete Registration',
+      'คุณแน่ใจหรือไม่ว่าต้องการลบข้อมูลการจองนี้? (Are you sure you want to delete this registration?)',
+      async () => {
+        try {
+          await deleteDoc(firestoreDoc(db, 'registrations', id));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `registrations/${id}`);
+        }
+      }
+    );
+  };
+
+  const handleLogout = () => {
+    signOut(auth);
+  };
+
+  const handleInviteDriver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteEmail) return;
+    setIsInviting(true);
+    try {
+      await setDoc(firestoreDoc(db, 'invitedDrivers', inviteEmail.trim().toLowerCase()), {
+        email: inviteEmail.trim().toLowerCase(),
+        invitedAt: serverTimestamp(),
+        invitedBy: currentUser?.email
+      });
+      setInviteEmail('');
+      showAlert("Success", `Invited ${inviteEmail} as a driver. They will be auto-approved when they login.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'invitedDrivers');
+    } finally {
+      setIsInviting(false);
+    }
+  };
+
+  const handleReCenter = () => {
+    const employeesWithLocation = filteredRegs.filter(r => r.location);
+    if (employeesWithLocation.length > 0) {
+      // Use the first employee's location as center or calculate bounds
+      // For simplicity, we'll just use the first one or a default
+      setMapCenter([
+        employeesWithLocation[0].location!.latitude,
+        employeesWithLocation[0].location!.longitude
+      ]);
+    } else {
+      setMapCenter([7.0089, 100.4747]);
+    }
+    setMapZoom(13);
+  };
+
+  const handleCopyLink = () => {
+    const link = `${window.location.origin}?tab=driver`;
+    navigator.clipboard.writeText(link);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center p-20">
+        <Loader2 className="w-12 h-12 text-indigo-600 animate-spin mb-4" />
+        <p className="text-gray-600 font-medium">กำลังโหลดข้อมูล...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full max-w-7xl space-y-8 pb-20">
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div>
+          <h2 className="text-3xl font-black tracking-tight text-indigo-900 leading-none">SBS Transportation support</h2>
+          <div className="flex items-center gap-2 mt-1">
+            <p className="text-xs font-bold text-indigo-500 uppercase tracking-widest">Logistics System</p>
+            {isSuperAdmin && (
+              <span className="px-2 py-0.5 bg-amber-400 text-amber-900 text-[10px] font-black rounded-full uppercase tracking-tighter">
+                Super Admin
+              </span>
+            )}
+          </div>
+          <p className="text-gray-500 mt-2">จัดการการเดินทางและจัดสรรยานพาหนะ</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <button 
+            onClick={() => setShowTripSummary(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-100 hover:bg-indigo-700 transition-all"
+          >
+            <ClipboardList className="w-4 h-4" />
+            <span className="hidden sm:inline">Trip Summary</span>
+          </button>
+          <button 
+            onClick={handleDownloadExcel}
+            className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-emerald-100 hover:bg-emerald-700 transition-all"
+            title="Download all data as Excel"
+          >
+            <Download className="w-4 h-4" />
+            <span className="hidden sm:inline">Export Excel</span>
+          </button>
+          <div className="flex bg-white p-1 rounded-xl border border-gray-200">
+            <button 
+              onClick={() => setActiveTab('daily')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'daily' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <ClipboardList className="w-4 h-4" /> Daily
+            </button>
+            <button 
+              onClick={() => setActiveTab('schedules')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'schedules' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <Clock className="w-4 h-4" /> Schedules
+            </button>
+            <button 
+              onClick={() => setActiveTab('tracking')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'tracking' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <Crosshair className="w-4 h-4" /> Tracking
+            </button>
+            <button 
+              onClick={() => setActiveTab('history')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'history' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <History className="w-4 h-4" /> History
+            </button>
+            <button 
+              onClick={() => setActiveTab('drivers')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'drivers' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <Users className="w-4 h-4" /> Drivers
+            </button>
+            <button 
+              onClick={() => setActiveTab('vehicles')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'vehicles' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <Truck className="w-4 h-4" /> Vehicles
+            </button>
+            <button 
+              onClick={() => setActiveTab('settings')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'settings' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <MapIcon className="w-4 h-4" /> Settings
+            </button>
+          </div>
+          {activeTab === 'daily' && (
+            <>
+              <button 
+                onClick={() => setShowMap(!showMap)}
+                className={cn(
+                  "p-3 rounded-xl border transition-all flex items-center gap-2 font-bold text-sm",
+                  showMap ? "bg-indigo-600 text-white border-indigo-600" : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50"
+                )}
+              >
+                <MapIcon className="w-5 h-5" />
+                {showMap ? 'Hide Map' : 'Show Map'}
+              </button>
+              <div className="flex items-center gap-2 bg-white px-4 py-2 rounded-xl border border-gray-200">
+                <div className="flex items-center gap-2 mr-2 pr-2 border-r border-gray-100">
+                  <input 
+                    type="checkbox" 
+                    id="showAll" 
+                    checked={showAllDates}
+                    onChange={(e) => setShowAllDates(e.target.checked)}
+                    className="w-4 h-4 text-indigo-600 rounded border-gray-300 focus:ring-indigo-500"
+                  />
+                  <label htmlFor="showAll" className="text-xs font-bold text-gray-500 cursor-pointer">All Dates</label>
+                </div>
+                <Calendar className="w-4 h-4 text-gray-400" />
+                <input 
+                  type="date" 
+                  value={selectedDate}
+                  onChange={(e) => {
+                    setSelectedDate(e.target.value);
+                    setShowAllDates(false);
+                  }}
+                  className="border-none focus:ring-0 outline-none text-sm font-medium"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 bg-white px-4 py-2 rounded-xl border border-gray-200">
+                <User className="w-4 h-4 text-gray-400" />
+                <DriverSelector 
+                  drivers={drivers}
+                  onSelect={handleDailyDriverUpdate}
+                  workload={driverWorkload}
+                  placeholder="Assign Driver to All"
+                  className="min-w-[150px]"
+                />
+              </div>
+            </>
+          )}
+          <button 
+            onClick={handleLogout}
+            className="p-3 bg-white border border-gray-200 rounded-xl text-gray-600 hover:bg-gray-50 transition-colors"
+          >
+            <LogOut className="w-5 h-5" />
+          </button>
+        </div>
+      </div>
+
+      {activeTab === 'daily' ? (
+        <>
+          <AnimatePresence>
+            {showMap && (
+          <motion.div 
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="overflow-hidden"
+          >
+            <div className="bg-white p-4 rounded-2xl shadow-sm border border-gray-100 h-[500px] relative z-0">
+              <div className="absolute top-6 right-6 z-[1000] flex flex-col gap-2">
+                <button 
+                  onClick={() => {
+                    setIsEditingPoints(!isEditingPoints);
+                    setIsEditingDestinations(false);
+                  }}
+                  className={cn(
+                    "px-4 py-2 rounded-xl font-bold text-sm shadow-lg flex items-center gap-2 transition-all",
+                    isEditingPoints ? "bg-red-500 text-white" : "bg-white text-indigo-600 border border-indigo-100"
+                  )}
+                >
+                  {isEditingPoints ? <XCircle className="w-4 h-4" /> : <Edit2 className="w-4 h-4" />}
+                  {isEditingPoints ? 'Stop Editing Points' : 'Edit Pickup Points'}
+                </button>
+                <button 
+                  onClick={() => {
+                    setIsEditingDestinations(!isEditingDestinations);
+                    setIsEditingPoints(false);
+                  }}
+                  className={cn(
+                    "px-4 py-2 rounded-xl font-bold text-sm shadow-lg flex items-center gap-2 transition-all",
+                    isEditingDestinations ? "bg-red-500 text-white" : "bg-white text-indigo-600 border border-indigo-100"
+                  )}
+                >
+                  {isEditingDestinations ? <XCircle className="w-4 h-4" /> : <MapIcon className="w-4 h-4" />}
+                  {isEditingDestinations ? 'Stop Editing Destinations' : 'Edit Destination points'}
+                </button>
+                <button 
+                  onClick={handleReCenter}
+                  className="px-4 py-2 bg-white text-indigo-600 border border-indigo-100 rounded-xl font-bold text-sm shadow-lg flex items-center gap-2 hover:bg-gray-50 transition-all"
+                >
+                  <Crosshair className="w-4 h-4" />
+                  Re-center
+                </button>
+                {(isEditingPoints || isEditingDestinations) && (
+                  <div className="bg-white/90 backdrop-blur p-3 rounded-xl border border-red-100 text-[10px] font-bold text-red-600 shadow-lg">
+                    TIP: Click on map to add {isEditingPoints ? 'pickup point' : 'destination'}. Drag any marker to move.
+                  </div>
+                )}
+              </div>
+              <MapContainer 
+                id="admin-main-map"
+                key={`admin-main-map-${activeTab}-${showMap}`}
+                center={mapCenter} 
+                zoom={mapZoom} 
+                style={{ height: '100%', width: '100%', borderRadius: '1rem' }}
+              >
+                <TileLayer
+                  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                  attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                />
+                
+                {/* Driver Locations */}
+                {driverLocations.filter(l => l.status !== 'offline' && typeof l.lat === 'number' && typeof l.lng === 'number').map(loc => (
+                  <Marker key={loc.driverId} position={[loc.lat, loc.lng]} icon={DriverCarIcon}>
+                    <Popup>
+                      <div className="text-center p-1">
+                        <p className="font-bold text-blue-600">{loc.driverName}</p>
+                        <p className="text-[10px] uppercase font-black text-slate-400">{loc.status}</p>
+                        <p className="text-[9px] text-slate-500">Last update: {loc.lastUpdate?.toDate ? format(loc.lastUpdate.toDate(), 'HH:mm:ss') : 'Just now'}</p>
+                      </div>
+                    </Popup>
+                  </Marker>
+                ))}
+                
+                <MapEvents 
+                  onMapClick={isEditingPoints ? handleAddPickupPoint : handleAddDestination} 
+                  enabled={isEditingPoints || isEditingDestinations} 
+                />
+                
+                <ChangeView center={mapCenter} zoom={mapZoom} />
+
+                {/* Destinations (Bases) */}
+                {destinations.filter(d => typeof d.lat === 'number' && typeof d.lng === 'number').map((dest) => (
+                  <Marker 
+                    key={dest.id} 
+                    position={[dest.lat, dest.lng]} 
+                    icon={DestinationIcon}
+                    draggable={isEditingPoints || isEditingDestinations}
+                    eventHandlers={{
+                      dragend: (e) => {
+                        const marker = e.target;
+                        const position = marker.getLatLng();
+                        if (dest.id) {
+                          handleUpdateDestination(dest.id, position.lat, position.lng);
+                        }
+                      },
+                    }}
+                  >
+                    <Popup>
+                      <div className="p-2 space-y-3 min-w-[200px]">
+                        <p className="text-xs font-bold border-b pb-1">Base: {dest.name}</p>
+                        
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-bold text-gray-400 uppercase">Assign Driver to All</label>
+                          <DriverSelector 
+                            drivers={drivers}
+                            onSelect={(id) => handleDestinationDriverUpdate(dest.name, id)}
+                            workload={driverWorkload}
+                          />
+                          <p className="text-[8px] text-gray-400 italic">Assigns to all passengers going to this base</p>
+                        </div>
+
+                        {dest.description && <p className="text-[10px] text-indigo-500 font-medium">{dest.description}</p>}
+                        {(isEditingPoints || isEditingDestinations) && <p className="text-[10px] text-gray-500">Drag to move base</p>}
+                      </div>
+                    </Popup>
+                  </Marker>
+                ))}
+
+                {/* Pickup Point Markers */}
+                {pickupPoints.filter(p => typeof p.lat === 'number' && typeof p.lng === 'number').map((point) => (
+                  <Marker 
+                    key={point.id} 
+                    position={[point.lat, point.lng]}
+                    icon={PickupIcon}
+                    draggable={isEditingPoints || isEditingDestinations}
+                    eventHandlers={{
+                      dragend: (e) => {
+                        const marker = e.target;
+                        const position = marker.getLatLng();
+                        if (point.id) handleUpdatePickupPoint(point.id, position.lat, position.lng);
+                      },
+                    }}
+                  >
+                    <Popup>
+                      <div className="p-2 space-y-3 min-w-[200px]">
+                        <div className="border-b pb-1">
+                          <p className="text-xs font-bold">Pickup Point: {point.name}</p>
+                          <div className="mt-2 space-y-1">
+                            <label className="text-[9px] font-bold text-gray-400 uppercase">Assign Driver to All</label>
+                            <DriverSelector 
+                              drivers={drivers}
+                              onSelect={(id) => handlePointDriverUpdate(point.name, id)}
+                              workload={driverWorkload}
+                              recommendedDriverId={point.defaultDriverId}
+                            />
+                            <p className="text-[8px] text-gray-400 italic">Assigns to all passengers at this point</p>
+                          </div>
+                        </div>
+                        
+                        {/* Group Info in Popup */}
+                        {Object.values(groups).filter(g => g.point === point.name).map((g, i) => (
+                          <div key={i} className="space-y-1 bg-gray-50 p-2 rounded">
+                            <p className="text-[10px] font-bold text-indigo-600">To: {g.destination}</p>
+                            <p className="text-[10px] text-gray-500">{g.count} Passengers</p>
+                            
+                            <div className="space-y-1 mt-1">
+                              <label className="text-[9px] font-bold text-gray-400 uppercase">Assign Driver</label>
+                              <DriverSelector 
+                                drivers={drivers}
+                                selectedDriverId={drivers.find(d => d.name === g.driver)?.id}
+                                onSelect={(id) => handleGroupDriverUpdate(g.point, g.destination, id)}
+                                workload={driverWorkload}
+                                recommendedDriverId={pickupPoints.find(p => p.name === g.point)?.defaultDriverId}
+                              />
+                            </div>
+                          </div>
+                        ))}
+
+                        {isEditingPoints && (
+                          <div className="space-y-2 pt-2 border-t">
+                            <div className="space-y-1">
+                              <label className="text-[9px] font-bold text-indigo-600 uppercase">Regular Driver (Auto-Assign)</label>
+                              <DriverSelector 
+                                drivers={drivers}
+                                selectedDriverId={point.defaultDriverId}
+                                onSelect={(id) => point.id && handleSetDefaultDriver(point.id, id)}
+                                workload={driverWorkload}
+                                placeholder="Set Regular Driver"
+                              />
+                            </div>
+                            <div className="flex gap-2">
+                              <button 
+                                onClick={() => point.id && handleRenamePickupPoint(point.id, point.name)}
+                                className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-1 rounded font-bold flex-1"
+                              >
+                                Rename
+                              </button>
+                              <button 
+                                onClick={() => point.id && handleDeletePickupPoint(point.id)}
+                                className="text-[10px] bg-red-50 text-red-600 px-2 py-1 rounded font-bold flex-1"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </Popup>
+                  </Marker>
+                ))}
+
+                {/* Employee Markers removed as per request */}
+              </MapContainer>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+          <p className="text-xs text-gray-400 font-bold uppercase mb-1">Total Bookings</p>
+          <p className="text-3xl font-black text-indigo-600">{filteredRegs.length}</p>
+        </div>
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+          <p className="text-xs text-gray-400 font-bold uppercase mb-1">HIB Base</p>
+          <p className="text-3xl font-black text-blue-600">{filteredRegs.filter(r => r.destination === 'SLB HIB base').length}</p>
+        </div>
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+          <p className="text-xs text-gray-400 font-bold uppercase mb-1">SIB Base</p>
+          <p className="text-3xl font-black text-emerald-600">{filteredRegs.filter(r => r.destination === 'SLB SIB base').length}</p>
+        </div>
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+          <p className="text-xs text-gray-400 font-bold uppercase mb-1">Pending / Verified</p>
+          <div className="flex items-baseline gap-2">
+            <p className="text-3xl font-black text-orange-500">{filteredRegs.filter(r => r.status === 'pending').length}</p>
+            <span className="text-gray-300">/</span>
+            <p className="text-xl font-bold text-indigo-500">{filteredRegs.filter(r => r.status === 'verified').length}</p>
+          </div>
+        </div>
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+          <p className="text-xs text-gray-400 font-bold uppercase mb-1">Acknowledged</p>
+          <p className="text-3xl font-black text-green-600">{filteredRegs.filter(r => r.status === 'acknowledged').length}</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {/* Groups / Pickup Points Analysis */}
+        <div className="space-y-6">
+          <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+            <Users className="w-6 h-6 text-indigo-500" /> Pickup Groups
+          </h3>
+          <div className="space-y-4">
+            {Object.values(groups).map((group, idx) => (
+              <motion.div 
+                key={idx}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm hover:shadow-md transition-all"
+              >
+                <div className="flex justify-between items-start mb-3">
+                  <div>
+                    <h4 className="font-bold text-gray-900">{group.point}</h4>
+                    <p className="text-xs text-gray-500">To: {group.destination}</p>
+                  </div>
+                  <span className={cn(
+                    "px-3 py-1 rounded-full text-xs font-black",
+                    group.count >= 10 ? "bg-red-100 text-red-600" : "bg-indigo-100 text-indigo-600"
+                  )}>
+                    {group.count} Pax
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-2 bg-gray-100 rounded-full overflow-hidden">
+                    <div 
+                      className={cn(
+                        "h-full transition-all duration-500",
+                        group.count > getCapacity(group.vehicle) ? "bg-red-500" : "bg-indigo-500"
+                      )}
+                      style={{ width: `${Math.min((group.count / getCapacity(group.vehicle)) * 100, 100)}%` }}
+                    />
+                  </div>
+                  <span className="text-[10px] text-gray-400 font-bold">Max {getCapacity(group.vehicle)}</span>
+                </div>
+                <div className="mt-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-[10px] font-bold">
+                    <div className="flex items-center gap-1 text-gray-500">
+                      <Car className="w-3 h-3" />
+                      <span>{group.vehicle === 'Pending Assignment' ? `Suggest: ${group.count <= 4 ? 'Sedan' : group.count <= 11 ? 'Van' : 'Bus'}` : group.vehicle}</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <User className="w-3 h-3 text-indigo-500" />
+                      <span className={cn(
+                        group.driver === 'No Driver' ? "text-gray-400" : "text-indigo-600"
+                      )}>
+                        {group.driver}
+                      </span>
+                    </div>
+                  </div>
+                  {group.driverPhone && (
+                    <div className="flex items-center gap-1 text-[10px] text-gray-400 font-medium">
+                      <Phone className="w-2.5 h-2.5" />
+                      {group.driverPhone}
+                    </div>
+                  )}
+                  <div className="mt-2">
+                    <DriverSelector 
+                      drivers={drivers}
+                      selectedDriverId={drivers.find(d => d.name === group.driver)?.id}
+                      onSelect={(id) => handleGroupDriverUpdate(group.point, group.destination, id)}
+                      workload={driverWorkload}
+                      recommendedDriverId={pickupPoints.find(p => p.name === group.point)?.defaultDriverId}
+                      placeholder="Quick Assign Driver"
+                    />
+                  </div>
+                </div>
+              </motion.div>
+            ))}
+            {Object.keys(groups).length === 0 && (
+              <div className="p-10 text-center bg-gray-50 rounded-2xl border border-dashed border-gray-200 text-gray-400">
+                ไม่มีข้อมูลกลุ่มในวันนี้
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Detailed List */}
+        <div className="lg:col-span-2 space-y-6">
+          <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+            <ClipboardList className="w-6 h-6 text-indigo-500" /> Passenger List
+          </h3>
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider bg-gray-50">
+                    <th className="px-6 py-4">Employee</th>
+                    <th className="px-6 py-4">Pickup / Destination</th>
+                    <th className="px-6 py-4">Vehicle / Driver</th>
+                    <th className="px-6 py-4">Status / Delay</th>
+                    <th className="px-6 py-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {filteredRegs.map((reg) => (
+                    <tr key={reg.id} className="hover:bg-gray-50/50 transition-colors">
+                      <td className="px-6 py-4">
+                        <div className="flex flex-col">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-gray-900">{reg.fullName}</span>
+                            <span className="text-[10px] font-mono bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded border border-slate-200" title="Booking ID">
+                              #{reg.id?.substring(0, 8).toUpperCase()}
+                            </span>
+                          </div>
+                          <span className="text-xs text-gray-500">{reg.phoneNumber}</span>
+                          {reg.createdAt && (
+                            <span className="text-[9px] text-indigo-400 font-bold mt-1 uppercase tracking-tighter">
+                              Booked: {format(reg.createdAt.toDate(), 'dd MMM yyyy HH:mm')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex flex-col gap-2">
+                          <select 
+                            value={reg.pickupPoint}
+                            onChange={(e) => reg.id && handlePickupPointUpdate(reg.id, e.target.value)}
+                            className="text-[10px] border border-gray-200 rounded px-1 py-0.5 outline-none focus:ring-1 focus:ring-indigo-500"
+                          >
+                            <option value="Pending Admin Assignment">Assign Pickup Point</option>
+                            {pickupPoints.map(p => (
+                              <option key={p.id} value={p.name}>{p.name}</option>
+                            ))}
+                          </select>
+                          <span className="text-[10px] text-indigo-500 font-bold">{reg.destination}</span>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex flex-col gap-2">
+                          <select 
+                            value={reg.vehicleAssigned || 'Pending Assignment'}
+                            onChange={(e) => reg.id && handleVehicleUpdate(reg.id, e.target.value)}
+                            className="text-[10px] border border-gray-200 rounded px-1 py-0.5 outline-none focus:ring-1 focus:ring-indigo-500"
+                          >
+                            <option value="Pending Assignment">Select Vehicle</option>
+                            {vehicles.length > 0 && (
+                              <optgroup label="Registered Fleet">
+                                {vehicles.map(v => (
+                                  <option key={v.id} value={`${v.type} (${v.plateNumber})`}>
+                                    {v.type} - {v.plateNumber}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <optgroup label="General Types">
+                              {VEHICLE_TYPES.map(type => (
+                                <option key={type} value={type}>{type}</option>
+                              ))}
+                            </optgroup>
+                          </select>
+                          <div className="flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-gray-400" />
+                            <input 
+                              type="time"
+                              defaultValue={reg.pickupTime || ""}
+                              onChange={(e) => reg.id && setLocalTimes(prev => ({ ...prev, [reg.id!]: e.target.value }))}
+                              className="text-[10px] border border-gray-200 rounded px-1 py-0.5 w-20 outline-none focus:ring-1 focus:ring-indigo-500"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <DriverSelector 
+                              drivers={drivers}
+                              selectedDriverId={drivers.find(d => d.name === reg.driverName)?.id}
+                              onSelect={(id) => reg.id && handleDriverSelect(reg.id, id)}
+                              workload={driverWorkload}
+                              recommendedDriverId={pickupPoints.find(p => p.name === reg.pickupPoint)?.defaultDriverId}
+                            />
+                            <input 
+                              type="text"
+                              placeholder="Driver Name (Manual)"
+                              defaultValue={reg.driverName || ""}
+                              onBlur={(e) => reg.id && handleDriverUpdate(reg.id, 'driverName', e.target.value)}
+                              className="w-full text-[9px] border border-gray-200 rounded px-1 py-0.5"
+                            />
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex flex-col gap-2">
+                          <select 
+                            value={reg.status}
+                            onChange={(e) => reg.id && handleStatusUpdate(reg.id, e.target.value)}
+                            className={cn(
+                              "px-2 py-1 rounded-full text-[10px] font-black uppercase border-none outline-none",
+                              reg.status === 'pending' ? "bg-orange-100 text-orange-600" :
+                              reg.status === 'verified' ? "bg-indigo-100 text-indigo-600" :
+                              reg.status === 'acknowledged' ? "bg-green-100 text-green-600" :
+                              reg.status === 'assigned' ? "bg-blue-100 text-blue-600" :
+                              reg.status === 'en_route' ? "bg-purple-100 text-purple-600" :
+                              reg.status === 'completed' ? "bg-slate-100 text-slate-600" :
+                              reg.status === 'rejected' ? "bg-red-100 text-red-600" :
+                              "bg-gray-100 text-gray-500"
+                            )}
+                          >
+                            {['pending', 'verified', 'acknowledged', 'assigned', 'en_route', 'completed', 'rejected'].map(s => (
+                              <option key={s} value={s}>{s}</option>
+                            ))}
+                          </select>
+                          {reg.pickedUpAt && (
+                            <div className="mt-1 flex items-center gap-1 text-[9px] font-bold text-green-600">
+                              <CheckCircle className="w-3 h-3" /> Picked Up: {format(reg.pickedUpAt.toDate(), 'HH:mm')}
+                            </div>
+                          )}
+                          <textarea 
+                            placeholder="Delay/Update Message"
+                            defaultValue={reg.delayMessage || ""}
+                            onBlur={(e) => reg.id && handleDriverUpdate(reg.id, 'delayMessage', e.target.value)}
+                            className="w-full text-[9px] border border-gray-200 rounded px-1 py-0.5 resize-none"
+                            rows={2}
+                          />
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          {(reg.status === 'pending' || reg.status === 'acknowledged') && (
+                            <button 
+                              onClick={() => handleQuickConfirm(reg)}
+                              className="p-1.5 text-green-600 hover:bg-green-50 rounded-lg transition-all flex items-center gap-1 font-bold text-[10px]"
+                              title="Verify & Set Pickup Time"
+                            >
+                              <CheckCircle className="w-4 h-4" /> Verify
+                            </button>
+                          )}
+                          <button 
+                            onClick={() => reg.id && handleReplyMessage(reg.id)}
+                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-all flex items-center gap-1 font-bold text-[10px]"
+                            title="Reply to Passenger"
+                          >
+                            <AlertCircle className="w-4 h-4" /> Reply
+                          </button>
+                          {reg.status === 'pending' && (
+                            <button 
+                              onClick={() => reg.id && handleReject(reg.id)}
+                              className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
+                              title="Reject"
+                            >
+                              <XCircle className="w-4 h-4" />
+                            </button>
+                          )}
+                          <button 
+                            onClick={() => reg.id && handleDelete(reg.id)}
+                            className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                            title="Delete"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredRegs.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-6 py-20 text-center text-gray-400 italic">
+                        ไม่พบข้อมูลการจองในวันที่เลือก
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  ) : activeTab === 'history' ? (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-6"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <History className="w-6 h-6 text-indigo-500" /> Booking History (Past Records)
+            </h3>
+            <div className="text-xs text-gray-400 font-medium">
+              Showing {historyRegs.length} past bookings
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider bg-gray-50">
+                    <th className="px-6 py-4">Date</th>
+                    <th className="px-6 py-4">Employee</th>
+                    <th className="px-6 py-4">Route</th>
+                    <th className="px-6 py-4">Vehicle</th>
+                    <th className="px-6 py-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {historyRegs.map((reg) => (
+                    <tr key={reg.id} className="hover:bg-gray-50/50 transition-colors">
+                      <td className="px-6 py-4">
+                        <span className="text-sm font-bold text-gray-900">
+                          {new Date(reg.travelDate).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit' })}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex flex-col">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-gray-900">{reg.fullName}</span>
+                            <span className="text-[10px] font-mono bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded border border-slate-200" title="Booking ID">
+                              #{reg.id?.substring(0, 8).toUpperCase()}
+                            </span>
+                          </div>
+                          <span className="text-xs text-gray-500">{reg.phoneNumber}</span>
+                          {reg.createdAt && (
+                            <span className="text-[9px] text-indigo-400 font-bold mt-1 uppercase tracking-tighter">
+                              Booked: {format(reg.createdAt.toDate(), 'dd MMM yyyy HH:mm')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex flex-col">
+                          <span className="text-xs font-medium text-gray-700">{reg.pickupPoint}</span>
+                          <span className="text-[10px] text-indigo-500 font-bold">→ {reg.destination}</span>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className="text-xs text-gray-600">{reg.vehicleAssigned || '-'}</span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className={cn(
+                          "px-2 py-1 rounded-full text-[10px] font-black uppercase",
+                          reg.status === 'completed' ? "bg-green-100 text-green-600" :
+                          reg.status === 'rejected' ? "bg-red-100 text-red-600" :
+                          "bg-gray-100 text-gray-500"
+                        )}>
+                          {reg.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {historyRegs.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-6 py-20 text-center text-gray-400 italic">
+                        ไม่พบประวัติการจองในอดีต
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      ) : activeTab === 'schedules' ? (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-8"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <Clock className="w-6 h-6 text-indigo-500" /> Driver Daily Schedules
+            </h3>
+            <div className="text-xs text-gray-400 font-medium">
+              For Date: {format(new Date(selectedDate), 'dd MMM yyyy', { locale: th })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+              <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Active Drivers</p>
+              <p className="text-3xl font-black text-indigo-600">
+                {drivers.filter(d => filteredRegs.some(r => r.driverName === d.name)).length}
+              </p>
+            </div>
+            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+              <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Total Passengers</p>
+              <p className="text-3xl font-black text-indigo-600">{filteredRegs.length}</p>
+            </div>
+            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+              <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Total Assigned Trips</p>
+              <p className="text-3xl font-black text-indigo-600">
+                {drivers.reduce((acc, driver) => {
+                  const driverRegs = filteredRegs.filter(r => r.driverName === driver.name);
+                  const uniqueTrips = new Set(driverRegs.map(r => `${r.pickupTime}-${r.pickupPoint}-${r.destination}`)).size;
+                  return acc + uniqueTrips;
+                }, 0)}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {drivers.map(driver => {
+              const driverRegs = filteredRegs.filter(r => r.driverName === driver.name);
+              if (driverRegs.length === 0) return null;
+
+              return (
+                <div key={driver.id} className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+                  <div className="bg-indigo-600 p-4 text-white flex justify-between items-center">
+                    <div>
+                      <h4 className="font-bold">{driver.name}</h4>
+                      <p className="text-[10px] opacity-80">{driver.phone}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-xs font-bold">{driverRegs.length} Passengers</p>
+                    </div>
+                  </div>
+                  <div className="p-4">
+                    <table className="w-full text-left">
+                      <thead>
+                        <tr className="text-[10px] font-bold text-gray-400 uppercase border-b border-gray-50">
+                          <th className="pb-2">Time</th>
+                          <th className="pb-2">Passenger</th>
+                          <th className="pb-2">Pickup</th>
+                          <th className="pb-2">Dest</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-50">
+                        {driverRegs.sort((a, b) => (a.pickupTime || "").localeCompare(b.pickupTime || "")).map(reg => (
+                          <tr key={reg.id} className="text-[11px]">
+                            <td className="py-2 font-bold text-indigo-600">{reg.pickupTime || '--:--'}</td>
+                            <td className="py-2">{reg.fullName}</td>
+                            <td className="py-2">{reg.pickupPoint}</td>
+                            <td className="py-2 font-medium">{reg.destination}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })}
+            {drivers.filter(d => filteredRegs.some(r => r.driverName === d.name)).length === 0 && (
+              <div className="col-span-full p-20 text-center bg-gray-50 rounded-2xl border border-dashed border-gray-200 text-gray-400">
+                ไม่มีการจัดสรรคนขับสำหรับวันนี้
+              </div>
+            )}
+          </div>
+        </motion.div>
+      ) : activeTab === 'tracking' ? (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-6"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <Crosshair className="w-6 h-6 text-indigo-500" /> Real-time Driver Tracking
+            </h3>
+            <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2">
+                <div className="w-3 h-3 rounded-full bg-green-500 animate-pulse" />
+                <span className="text-xs font-bold text-gray-500 uppercase">Live Tracking Active</span>
+              </div>
+              <button 
+                onClick={() => setMapCenter([7.0089, 100.4747])}
+                className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold text-gray-600 hover:bg-gray-50 transition-all shadow-sm"
+              >
+                Reset View
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 h-[600px]">
+            {/* Sidebar: Online Drivers List */}
+            <div className="lg:col-span-1 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden flex flex-col">
+              <div className="p-4 border-b border-gray-50 bg-gray-50/50">
+                <h4 className="text-sm font-bold text-gray-700 flex items-center gap-2">
+                  <Users className="w-4 h-4 text-indigo-500" /> Online Drivers
+                </h4>
+              </div>
+              <div className="flex-1 overflow-y-auto p-2 space-y-2">
+                {driverLocations.filter(l => l.status !== 'offline').length === 0 ? (
+                  <div className="p-8 text-center text-gray-400 italic text-xs">
+                    No drivers currently online
+                  </div>
+                ) : (
+                  driverLocations
+                    .filter(l => l.status !== 'offline' && typeof l.lat === 'number' && typeof l.lng === 'number')
+                    .map(loc => (
+                      <button 
+                        key={loc.driverId}
+                        onClick={() => typeof loc.lat === 'number' && typeof loc.lng === 'number' && setMapCenter([loc.lat, loc.lng])}
+                        className="w-full p-3 rounded-xl border border-gray-50 hover:border-indigo-100 hover:bg-indigo-50/30 transition-all text-left group"
+                      >
+                        <div className="flex justify-between items-start mb-1">
+                          <p className="font-bold text-gray-900 text-sm group-hover:text-indigo-600 transition-colors">{loc.driverName}</p>
+                          <span className={cn(
+                            "px-1.5 py-0.5 rounded text-[8px] font-black uppercase",
+                            loc.status === 'on_trip' ? "bg-amber-100 text-amber-600" : "bg-green-100 text-green-600"
+                          )}>
+                            {loc.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-gray-400 flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          Updated: {loc.lastUpdate?.toDate ? format(loc.lastUpdate.toDate(), 'HH:mm:ss') : 'Just now'}
+                        </p>
+                      </button>
+                    ))
+                )}
+              </div>
+            </div>
+
+            {/* Main: Map View */}
+            <div className="lg:col-span-3 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden relative">
+              <MapContainer 
+                id="admin-tracking-map"
+                key={`admin-tracking-map-${activeTab}`}
+                center={mapCenter} 
+                zoom={mapZoom} 
+                style={{ height: '100%', width: '100%' }}
+              >
+                <TileLayer
+                  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                  attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                />
+                
+                {driverLocations.filter(l => l.status !== 'offline' && typeof l.lat === 'number' && typeof l.lng === 'number').map(loc => (
+                  <Marker key={loc.driverId} position={[loc.lat, loc.lng]} icon={DriverCarIcon}>
+                    <Popup>
+                      <div className="text-center p-1">
+                        <p className="font-bold text-blue-600">{loc.driverName}</p>
+                        <p className="text-[10px] uppercase font-black text-slate-400">{loc.status.replace('_', ' ')}</p>
+                        <p className="text-[9px] text-slate-500">Last update: {loc.lastUpdate?.toDate ? format(loc.lastUpdate.toDate(), 'HH:mm:ss') : 'Just now'}</p>
+                      </div>
+                    </Popup>
+                  </Marker>
+                ))}
+
+                {/* Also show pickup points and destinations for context */}
+                {pickupPoints.filter(p => typeof p.lat === 'number' && typeof p.lng === 'number').map(p => (
+                  <Marker key={p.id} position={[p.lat, p.lng]} icon={PickupIcon} opacity={0.6}>
+                    <Popup><p className="text-xs font-bold">{p.name}</p></Popup>
+                  </Marker>
+                ))}
+                {destinations.filter(d => typeof d.lat === 'number' && typeof d.lng === 'number').map(d => (
+                  <Marker key={d.id} position={[d.lat, d.lng]} icon={DestinationIcon} opacity={0.6}>
+                    <Popup><p className="text-xs font-bold">{d.name}</p></Popup>
+                  </Marker>
+                ))}
+                
+                <ChangeView center={mapCenter} zoom={mapZoom} />
+              </MapContainer>
+            </div>
+          </div>
+        </motion.div>
+      ) : activeTab === 'drivers' ? (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="max-w-4xl mx-auto"
+        >
+          {/* Drivers Management */}
+          <div className="space-y-6">
+            <div className="flex flex-col gap-4">
+              <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+                <div className="flex items-center gap-2 text-indigo-600">
+                  <ShieldCheck className="w-5 h-5" />
+                  <h4 className="font-black text-sm uppercase tracking-wider">Invite Official Driver</h4>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Enter the Gmail address of the driver. When they log in, they will be auto-approved and granted driver access immediately.
+                </p>
+                <form onSubmit={handleInviteDriver} className="flex gap-2">
+                  <input 
+                    type="email"
+                    required
+                    placeholder="e.g. driver@gmail.com"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    className="flex-1 px-4 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  />
+                  <button 
+                    type="submit"
+                    disabled={isInviting || !inviteEmail}
+                    className="px-6 py-2 bg-indigo-600 text-white rounded-xl text-xs font-black hover:bg-indigo-700 transition-all disabled:opacity-50 flex items-center gap-2"
+                  >
+                    {isInviting ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                    Invite
+                  </button>
+                </form>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                  <UserPlus className="w-6 h-6 text-indigo-500" /> Manual Driver Entry
+                </h3>
+                <div className="flex gap-2">
+                  <button 
+                    onClick={() => setShowAddDriverForm(!showAddDriverForm)}
+                    className={cn(
+                      "p-2 rounded-xl transition-all shadow-lg",
+                      showAddDriverForm 
+                        ? "bg-gray-100 text-gray-600 hover:bg-gray-200 shadow-none" 
+                        : "bg-indigo-600 text-white hover:bg-indigo-700 shadow-indigo-100"
+                    )}
+                    title={showAddDriverForm ? "Cancel" : "Add Driver"}
+                  >
+                    {showAddDriverForm ? <XCircle className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <AnimatePresence>
+              {showAddDriverForm && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="overflow-hidden"
+                >
+                  <form onSubmit={handleAddDriver} className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 space-y-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Driver Name</label>
+                      <input 
+                        type="text"
+                        placeholder="e.g. Somchai"
+                        value={newDriver.name}
+                        onChange={e => setNewDriver(prev => ({ ...prev, name: e.target.value }))}
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Phone Number</label>
+                      <input 
+                        type="tel"
+                        placeholder="081-234-5678"
+                        value={newDriver.phone}
+                        onChange={e => setNewDriver(prev => ({ ...prev, phone: e.target.value }))}
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Gmail Address</label>
+                      <input 
+                        type="email"
+                        placeholder="driver@gmail.com"
+                        value={newDriver.email}
+                        onChange={e => setNewDriver(prev => ({ ...prev, email: e.target.value }))}
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <button 
+                      type="submit"
+                      className="w-full py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm hover:bg-indigo-700 transition-colors shadow-md shadow-indigo-100"
+                    >
+                      Save & Approve Driver
+                    </button>
+                  </form>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+              <table className="w-full text-left">
+                <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase">
+                  <tr>
+                    <th className="px-6 py-4">Name</th>
+                    <th className="px-6 py-4">Phone</th>
+                    <th className="px-6 py-4">Status / Expiry</th>
+                    <th className="px-6 py-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {drivers.map(driver => {
+                    const app = driverApplications.find(a => a.uid === driver.id);
+                    const expiryDate = driver.expiryDate || app?.expiryDate;
+                    const isExpired = expiryDate && new Date(expiryDate.toDate()) < new Date();
+                    const joiningDate = driver.joiningDate || app?.approvedAt;
+                    
+                    return (
+                      <tr key={driver.id} className="hover:bg-gray-50/50 transition-colors">
+                        <td className="px-6 py-4">
+                          <div className="flex items-center gap-3">
+                            <div className="flex flex-col">
+                              <p className="font-bold text-gray-900">{driver.name}</p>
+                              {joiningDate && (
+                                <p className="text-[9px] text-gray-400">Joined: {format(joiningDate.toDate(), 'dd MMM yyyy')}</p>
+                              )}
+                              {app && (
+                                <button 
+                                  onClick={() => setViewingApp(app)}
+                                  className="text-[10px] text-indigo-600 font-bold hover:underline flex items-center gap-1 mt-0.5"
+                                >
+                                  <FileText className="w-3 h-3" /> View Registration
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <p className="text-sm text-gray-600">{driver.phone}</p>
+                          <p className="text-[10px] text-gray-400">{driver.email}</p>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex flex-col gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className={cn(
+                                "px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-widest",
+                                driver.status === 'active' ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"
+                              )}>
+                                {driver.status || 'Active'}
+                              </span>
+                              {driver.status === 'inactive' && driver.deactivationReason && (
+                                <span className="text-[9px] text-red-400 italic">"{driver.deactivationReason}"</span>
+                              )}
+                            </div>
+                            {expiryDate ? (
+                              <div className="flex flex-col">
+                                <span className={cn(
+                                  "text-[10px] font-black uppercase",
+                                  isExpired ? "text-red-500" : "text-green-600"
+                                )}>
+                                  {isExpired ? "Expired" : "Active License"}
+                                </span>
+                                <span className="text-[9px] text-gray-400">
+                                  Valid until: {format(expiryDate.toDate(), 'dd MMM yyyy')}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-[10px] text-gray-400 italic">No expiry data</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <button 
+                            onClick={() => driver.id && handleDeleteDriver(driver.id)}
+                            className="p-2 text-gray-300 hover:text-red-500 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {drivers.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-6 py-10 text-center text-gray-400 italic">No drivers registered</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      ) : activeTab === 'vehicles' ? (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="max-w-4xl mx-auto"
+        >
+          {/* Vehicles Management */}
+          <div className="space-y-6">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                <Truck className="w-6 h-6 text-indigo-500" /> Vehicles
+              </h3>
+              <div className="flex gap-2">
+                <button 
+                  onClick={() => setShowAddVehicleForm(!showAddVehicleForm)}
+                  className={cn(
+                    "p-2 rounded-xl transition-all shadow-lg",
+                    showAddVehicleForm 
+                      ? "bg-gray-100 text-gray-600 hover:bg-gray-200 shadow-none" 
+                      : "bg-indigo-600 text-white hover:bg-indigo-700 shadow-indigo-100"
+                  )}
+                  title={showAddVehicleForm ? "Cancel" : "Add Vehicle"}
+                >
+                  {showAddVehicleForm ? <XCircle className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
+                </button>
+              </div>
+            </div>
+
+            <AnimatePresence>
+              {showAddVehicleForm && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="overflow-hidden"
+                >
+                  <form onSubmit={handleAddVehicle} className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 space-y-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Plate Number</label>
+                      <input 
+                        type="text"
+                        placeholder="กข 1234"
+                        value={newVehicle.plateNumber}
+                        onChange={e => setNewVehicle(prev => ({ ...prev, plateNumber: e.target.value }))}
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Type</label>
+                        <input 
+                          type="text"
+                          placeholder="e.g. Van"
+                          value={newVehicle.type}
+                          onChange={e => setNewVehicle(prev => ({ ...prev, type: e.target.value }))}
+                          className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Capacity</label>
+                        <input 
+                          type="number"
+                          placeholder="10"
+                          value={newVehicle.capacity}
+                          onChange={e => setNewVehicle(prev => ({ ...prev, capacity: e.target.value }))}
+                          className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <button 
+                      type="submit"
+                      className="w-full py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm hover:bg-indigo-700 transition-colors shadow-md shadow-indigo-100"
+                    >
+                      Save Vehicle
+                    </button>
+                  </form>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+              <table className="w-full text-left">
+                <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase">
+                  <tr>
+                    <th className="px-6 py-4">Plate Number</th>
+                    <th className="px-6 py-4">Type / Cap</th>
+                    <th className="px-6 py-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {vehicles.map(vehicle => (
+                    <tr key={vehicle.id} className="hover:bg-gray-50/50 transition-colors">
+                      <td className="px-6 py-4 font-bold text-gray-900">{vehicle.plateNumber}</td>
+                      <td className="px-6 py-4 text-sm text-gray-600">{vehicle.type} ({vehicle.capacity})</td>
+                      <td className="px-6 py-4 text-right">
+                        <button 
+                          onClick={() => vehicle.id && handleDeleteVehicle(vehicle.id)}
+                          className="p-2 text-gray-300 hover:text-red-500 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {vehicles.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-6 py-10 text-center text-gray-400 italic">No vehicles registered</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      ) : activeTab === 'settings' ? (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="grid grid-cols-1 md:grid-cols-2 gap-8"
+        >
+          {/* Pickup Points Management */}
+          <div className="space-y-6">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                <MapPin className="w-6 h-6 text-indigo-500" /> Pickup Points
+              </h3>
+              <div className="flex gap-2">
+                <button 
+                  onClick={() => setShowAddPointForm(!showAddPointForm)}
+                  className={cn(
+                    "p-2 rounded-xl transition-all shadow-lg",
+                    showAddPointForm 
+                      ? "bg-gray-100 text-gray-600 hover:bg-gray-200 shadow-none" 
+                      : "bg-indigo-600 text-white hover:bg-indigo-700 shadow-indigo-100"
+                  )}
+                  title={showAddPointForm ? "Cancel" : "Add Point Manually"}
+                >
+                  {showAddPointForm ? <XCircle className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
+                </button>
+              </div>
+            </div>
+
+            <AnimatePresence>
+              {showAddPointForm && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="overflow-hidden"
+                >
+                  <form onSubmit={handleAddPickupPointManual} className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 space-y-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Point Name</label>
+                      <input 
+                        type="text"
+                        placeholder="e.g. Main Gate"
+                        value={newPoint.name}
+                        onChange={e => setNewPoint(prev => ({ ...prev, name: e.target.value }))}
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Latitude</label>
+                        <input 
+                          type="number"
+                          step="any"
+                          placeholder="7.0089"
+                          value={newPoint.lat}
+                          onChange={e => setNewPoint(prev => ({ ...prev, lat: e.target.value }))}
+                          className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Longitude</label>
+                        <input 
+                          type="number"
+                          step="any"
+                          placeholder="100.4747"
+                          value={newPoint.lng}
+                          onChange={e => setNewPoint(prev => ({ ...prev, lng: e.target.value }))}
+                          className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Default Driver (Optional)</label>
+                      <DriverSelector 
+                        drivers={drivers}
+                        selectedDriverId={newPoint.defaultDriverId}
+                        onSelect={id => setNewPoint(prev => ({ ...prev, defaultDriverId: id }))}
+                        workload={driverWorkload}
+                        placeholder="Select Default Driver"
+                      />
+                    </div>
+                    <button 
+                      type="submit"
+                      className="w-full py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm hover:bg-indigo-700 transition-colors shadow-md shadow-indigo-100"
+                    >
+                      Save Pickup Point
+                    </button>
+                  </form>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+              <div className="max-h-[400px] overflow-y-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase sticky top-0 z-10">
+                    <tr>
+                      <th className="px-6 py-4">Name</th>
+                      <th className="px-6 py-4">Default Driver</th>
+                      <th className="px-6 py-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-50">
+                    {pickupPoints.map(point => (
+                      <tr key={point.id} className="hover:bg-gray-50/50 transition-colors">
+                        <td className="px-6 py-4">
+                          <p className="font-bold text-gray-900 text-sm">{point.name}</p>
+                          <p className="text-[10px] text-gray-400">{point.lat.toFixed(4)}, {point.lng.toFixed(4)}</p>
+                        </td>
+                        <td className="px-6 py-4">
+                          <DriverSelector 
+                            drivers={drivers}
+                            selectedDriverId={point.defaultDriverId}
+                            onSelect={(id) => point.id && handleSetDefaultDriver(point.id, id)}
+                            workload={driverWorkload}
+                            placeholder="No Default"
+                            className="w-32"
+                          />
+                        </td>
+                        <td className="px-6 py-4 text-right space-x-1">
+                          <button 
+                            onClick={() => point.id && handleRenamePickupPoint(point.id, point.name)}
+                            className="p-1.5 text-gray-400 hover:text-indigo-600 transition-colors"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button 
+                            onClick={() => point.id && handleDeletePickupPoint(point.id)}
+                            className="p-1.5 text-gray-400 hover:text-red-500 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {pickupPoints.length === 0 && (
+                      <tr>
+                        <td colSpan={2} className="px-6 py-10 text-center text-gray-400 italic">No pickup points registered</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Destinations Management */}
+          <div className="space-y-6">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                <MapIcon className="w-6 h-6 text-indigo-500" /> Destinations
+              </h3>
+              <div className="flex gap-2">
+                <button 
+                  onClick={() => setShowAddDestForm(!showAddDestForm)}
+                  className={cn(
+                    "p-2 rounded-xl transition-all shadow-lg",
+                    showAddDestForm 
+                      ? "bg-gray-100 text-gray-600 hover:bg-gray-200 shadow-none" 
+                      : "bg-indigo-600 text-white hover:bg-indigo-700 shadow-indigo-100"
+                  )}
+                  title={showAddDestForm ? "Cancel" : "Add Destination Manually"}
+                >
+                  {showAddDestForm ? <XCircle className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
+                </button>
+              </div>
+            </div>
+
+            <AnimatePresence>
+              {showAddDestForm && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="overflow-hidden"
+                >
+                  <form onSubmit={handleAddDestinationManual} className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100 space-y-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Destination Name</label>
+                      <input 
+                        type="text"
+                        placeholder="e.g. SLB HIB base"
+                        value={newDest.name}
+                        onChange={e => setNewDest(prev => ({ ...prev, name: e.target.value }))}
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Description (Optional)</label>
+                      <input 
+                        type="text"
+                        placeholder="e.g. Main Office"
+                        value={newDest.description}
+                        onChange={e => setNewDest(prev => ({ ...prev, description: e.target.value }))}
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Latitude</label>
+                        <input 
+                          type="number"
+                          step="any"
+                          placeholder="7.0089"
+                          value={newDest.lat}
+                          onChange={e => setNewDest(prev => ({ ...prev, lat: e.target.value }))}
+                          className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Longitude</label>
+                        <input 
+                          type="number"
+                          step="any"
+                          placeholder="100.4747"
+                          value={newDest.lng}
+                          onChange={e => setNewDest(prev => ({ ...prev, lng: e.target.value }))}
+                          className="w-full px-3 py-2 bg-white rounded-xl border border-indigo-200 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <button 
+                      type="submit"
+                      className="w-full py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm hover:bg-indigo-700 transition-colors shadow-md shadow-indigo-100"
+                    >
+                      Save Destination
+                    </button>
+                  </form>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+              <div className="max-h-[400px] overflow-y-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase sticky top-0 z-10">
+                    <tr>
+                      <th className="px-6 py-4">Name</th>
+                      <th className="px-6 py-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-50">
+                    {destinations.map(dest => (
+                      <tr key={dest.id} className="hover:bg-gray-50/50 transition-colors">
+                        <td className="px-6 py-4">
+                          <p className="font-bold text-gray-900 text-sm">{dest.name}</p>
+                          {dest.description && <p className="text-[10px] text-indigo-500 font-medium">{dest.description}</p>}
+                          <p className="text-[10px] text-gray-400">{dest.lat.toFixed(4)}, {dest.lng.toFixed(4)}</p>
+                        </td>
+                        <td className="px-6 py-4 text-right space-x-1">
+                          <button 
+                            onClick={() => dest.id && handleEditDestCoords(dest.id, dest.lat, dest.lng)}
+                            className="p-1.5 text-gray-400 hover:text-indigo-600 transition-colors"
+                            title="Edit Coordinates"
+                          >
+                            <MapPin className="w-3.5 h-3.5" />
+                          </button>
+                          <button 
+                            onClick={() => dest.id && handleRenameDestination(dest.id, dest.name)}
+                            className="p-1.5 text-gray-400 hover:text-indigo-600 transition-colors"
+                            title="Rename Destination"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button 
+                            onClick={() => dest.id && handleDeleteDestination(dest.id)}
+                            className="p-1.5 text-gray-400 hover:text-red-500 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {destinations.length === 0 && (
+                      <tr>
+                        <td colSpan={2} className="px-6 py-10 text-center text-gray-400 italic">No destinations registered</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </motion.div>
+      ) : (
+        <div />
+      )}
+      <PromptModal 
+        isOpen={promptModal.isOpen}
+        onClose={() => setPromptModal(prev => ({ ...prev, isOpen: false }))}
+        onConfirm={promptModal.onConfirm}
+        title={promptModal.title}
+        message={promptModal.message}
+        placeholder={promptModal.placeholder}
+        initialValue={promptModal.initialValue}
+        confirmText={promptModal.confirmText}
+        type={promptModal.type}
+        icon={promptModal.icon}
+      />
+
+      {/* Fleet Assistant Trigger */}
+      <button
+        onClick={() => setShowFleetAssistant(true)}
+        className="fixed bottom-24 right-6 w-14 h-14 bg-slate-900 text-white rounded-2xl shadow-2xl flex items-center justify-center hover:scale-110 active:scale-95 transition-all z-40 group border border-slate-700"
+      >
+        <Sparkles className="w-6 h-6 text-indigo-400 group-hover:animate-pulse" />
+        <div className="absolute right-full mr-3 px-3 py-1 bg-slate-900 text-white text-[10px] font-bold rounded-lg opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap hidden md:block border border-slate-700">
+          Fleet Assistant
+        </div>
+      </button>
+
+      <AnimatePresence>
+        {showFleetAssistant && (
+          <FleetAssistant onClose={() => setShowFleetAssistant(false)} />
+        )}
+      </AnimatePresence>
+
+      {/* Registration Details Modal */}
+      <Modal
+        isOpen={!!viewingApp}
+        onClose={() => setViewingApp(null)}
+        title="Driver Registration Details"
+        message=""
+        type="info"
+        showCancel={false}
+      >
+        {viewingApp && (
+          <div className="space-y-6">
+            <div className="flex items-center gap-4 p-4 bg-indigo-50 rounded-2xl border border-indigo-100">
+              <div className="w-12 h-12 bg-white rounded-xl flex items-center justify-center text-indigo-600 shadow-sm">
+                <User className="w-6 h-6" />
+              </div>
+              <div>
+                <h4 className="font-black text-slate-900">{viewingApp.driverName}</h4>
+                <p className="text-xs text-slate-500">{viewingApp.email}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <p className="text-[10px] font-black text-slate-400 uppercase">Phone Number</p>
+                <p className="text-sm font-bold text-slate-700">{viewingApp.phoneNumber}</p>
+              </div>
+              <div className="space-y-1">
+                <p className="text-[10px] font-black text-slate-400 uppercase">Status</p>
+                <span className={cn(
+                  "px-2 py-0.5 rounded-full text-[10px] font-black uppercase",
+                  viewingApp.status === 'approved' ? "bg-green-100 text-green-600" : "bg-orange-100 text-orange-600"
+                )}>
+                  {viewingApp.status}
+                </span>
+              </div>
+              {viewingApp.approvedAt && (
+                <div className="space-y-1">
+                  <p className="text-[10px] font-black text-slate-400 uppercase">Approved At</p>
+                  <p className="text-sm font-bold text-slate-700">
+                    {format(viewingApp.approvedAt.toDate(), 'dd MMM yyyy HH:mm')}
+                  </p>
+                </div>
+              )}
+              {viewingApp.expiryDate && (
+                <div className="space-y-1">
+                  <p className="text-[10px] font-black text-slate-400 uppercase">Expiry Date</p>
+                  <p className="text-sm font-bold text-red-600">
+                    {format(viewingApp.expiryDate.toDate(), 'dd MMM yyyy')}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[10px] font-black text-slate-400 uppercase">Driving Experience</p>
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100 italic text-sm text-slate-600 leading-relaxed">
+                "{viewingApp.experience}"
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <p className="text-[10px] font-black text-slate-400 uppercase flex items-center gap-2">
+                <Car className="w-3 h-3" /> Vehicle Information
+              </p>
+              <div className="grid grid-cols-2 gap-4 p-4 bg-slate-50 rounded-2xl border border-slate-100">
+                <div>
+                  <p className="text-[9px] font-bold text-slate-400 uppercase">Plate Number</p>
+                  <p className="text-xs font-black text-slate-700">{viewingApp.vehiclePlate}</p>
+                </div>
+                <div>
+                  <p className="text-[9px] font-bold text-slate-400 uppercase">Type & Capacity</p>
+                  <p className="text-xs font-bold text-slate-700">{viewingApp.vehicleType} ({viewingApp.vehicleCapacity} Seats)</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+      <Modal 
+        isOpen={confirmModal.isOpen}
+        onClose={() => setConfirmModal(prev => ({ ...prev, isOpen: false }))}
+        onConfirm={confirmModal.onConfirm}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmText={confirmModal.confirmText}
+        type={confirmModal.type}
+        showCancel={confirmModal.showCancel}
+      />
+
+      {/* Trip Summary Modal */}
+      <Modal
+        isOpen={showTripSummary}
+        onClose={() => setShowTripSummary(false)}
+        title={`Trip Summary - ${format(new Date(selectedDate), 'dd MMM yyyy', { locale: th })}`}
+        message=""
+        showCancel={false}
+        confirmText="Close"
+        onConfirm={() => setShowTripSummary(false)}
+      >
+        <div className="space-y-6 max-h-[70vh] overflow-y-auto p-1">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {Object.values(groups).map((group, idx) => (
+              <div key={idx} className="bg-gray-50 p-4 rounded-2xl border border-gray-100">
+                <div className="flex justify-between items-start mb-2">
+                  <div>
+                    <h4 className="font-bold text-gray-900">{group.point}</h4>
+                    <p className="text-xs text-indigo-600 font-medium">→ {group.destination}</p>
+                  </div>
+                  <span className="bg-indigo-100 text-indigo-600 px-2 py-1 rounded-lg text-[10px] font-black">
+                    {group.count} Pax
+                  </span>
+                </div>
+                <div className="space-y-1 text-[11px]">
+                  <div className="flex justify-between">
+                    <span className="text-gray-400">Vehicle:</span>
+                    <span className="font-bold">{group.vehicle}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-400">Driver:</span>
+                    <span className="font-bold">{group.driver}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+          {Object.keys(groups).length === 0 && (
+            <p className="text-center text-gray-400 py-10">No trips scheduled for this date.</p>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={showShareModal}
+        onClose={() => setShowShareModal(false)}
+        title="Share Driver Registration Link"
+        message="Copy the link below and send it to potential drivers. They can sign in and complete their registration."
+        confirmText={copied ? "Copied!" : "Copy Link"}
+        onConfirm={handleCopyLink}
+        showCancel={true}
+        cancelText="Close"
+      >
+        <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 mt-4">
+          <div className="flex items-center justify-between gap-4">
+            <code className="text-xs font-mono text-slate-600 break-all">
+              {window.location.origin}?tab=driver
+            </code>
+            <button 
+              onClick={handleCopyLink}
+              className={cn(
+                "p-2 rounded-lg transition-all",
+                copied ? "bg-green-100 text-green-600" : "bg-white text-slate-400 hover:text-indigo-600 border border-slate-200"
+              )}
+            >
+              {copied ? <CheckCircle className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+        <div className="mt-6 space-y-3">
+          <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Instructions for Drivers:</p>
+          <ol className="text-xs text-slate-600 space-y-2 list-decimal pl-4">
+            <li>Open the link in a mobile or desktop browser.</li>
+            <li>Click on the <strong>Driver</strong> tab.</li>
+            <li>Sign in with a Google account.</li>
+            <li>Fill out the registration form and submit.</li>
+            <li>Wait for your approval in the Admin Dashboard.</li>
+          </ol>
+        </div>
+      </Modal>
+    </div>
+  );
+}
