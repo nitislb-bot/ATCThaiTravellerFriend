@@ -235,15 +235,24 @@ export default function RegistrationForm() {
     try {
       await signInWithPopup(auth, provider);
     } catch (error: any) {
-      console.error('Login error:', error);
-      if (error.code === 'auth/popup-blocked') {
+      console.error('Detailed Login Error:', error);
+      const errorCode = error.code || 'unknown';
+      const errorMessage = error.message || 'No detailed message provided';
+      
+      if (errorCode === 'auth/popup-blocked') {
         showAlert(
           'Popup Blocked', 
           'เบราว์เซอร์ของคุณบล็อกหน้าต่างเข้าสู่ระบบ โปรดอนุญาตป๊อปอัพ หรือคลิกปุ่ม "Open in new tab" ที่มุมขวาบนเพื่อใช้งาน (Your browser blocked the login popup. Please allow popups or click "Open in new tab" in the top right corner.)', 
           'warning'
         );
+      } else if (errorCode === 'auth/unauthorized-domain') {
+        showAlert(
+          'Unauthorized Domain',
+          `โดเมนนี้ (${window.location.hostname}) ยังไม่ได้รับการอนุญาตใน Firebase Console โปรดเพิ่มโดเมนนี้ในจุด "Authorized domains" ของ Firebase Authentication (This domain is not authorized in Firebase. Please add it to Authorized domains in Firebase Console.)`,
+          'danger'
+        );
       } else {
-        showAlert('Login Failed', 'ไม่สามารถเข้าสู่ระบบได้ (Could not sign in)', 'danger');
+        showAlert('Login Failed', `ไม่สามารถเข้าสู่ระบบได้: ${errorMessage} [Code: ${errorCode}]`, 'danger');
       }
     }
   };

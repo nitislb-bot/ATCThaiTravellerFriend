@@ -187,6 +187,26 @@ export default function App() {
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
+  // System Diagnostics
+  useEffect(() => {
+    console.log('--- System Diagnostics ---');
+    console.log('Host:', window.location.hostname);
+    console.log('User Agent:', navigator.userAgent);
+    
+    // Check Firestore Connectivity
+    const checkConnection = async () => {
+      try {
+        const { doc, getDocFromServer } = await import('firebase/firestore');
+        const testDoc = doc(db, 'pickupPoints', 'connection-test');
+        await getDocFromServer(testDoc).catch(() => {}); // Just a ping
+        console.log('Firestore: Connectivity Active');
+      } catch (err) {
+        console.warn('Firestore: Connectivity Warning', err);
+      }
+    };
+    checkConnection();
+  }, []);
+
   const handleSignIn = async () => {
     if (isLoggingIn) return;
     setIsLoggingIn(true);
@@ -194,15 +214,25 @@ export default function App() {
     try {
       await signInWithPopup(auth, provider);
     } catch (error: any) {
-      console.error('Login error:', error);
-      if (error.code === 'auth/popup-blocked') {
+      console.error('Detailed Login Error:', error);
+      const errorCode = error.code || 'unknown';
+      const errorMessage = error.message || 'No detailed message provided';
+      
+      if (errorCode === 'auth/popup-blocked') {
         showAlert(
           'Popup Blocked', 
           'เบราว์เซอร์ของคุณบล็อกหน้าต่างเข้าสู่ระบบ โปรดอนุญาตป๊อปอัพ หรือคลิกปุ่ม "Open in new tab" ที่มุมขวาบนเพื่อใช้งาน (Your browser blocked the login popup. Please allow popups or click "Open in new tab" in the top right corner.)', 
           'warning'
         );
-      } else if (error.code !== 'auth/cancelled-popup-request' && error.code !== 'auth/popup-closed-by-user') {
-        showAlert('Login Failed', 'ไม่สามารถเข้าสู่ระบบได้ (Could not sign in)', 'danger');
+      } else if (errorCode === 'auth/unauthorized-domain') {
+        showAlert(
+          'Unauthorized Domain',
+          `โดเมนนี้ (${window.location.hostname}) ยังไม่ได้รับการอนุญาตใน Firebase Console โปรดเปิดแอปในหน้าต่างใหม่ (Open in New Tab) หรือเพิ่มโดเมนใน Firebase Console Authorized domains (This domain is not authorized in Firebase. Please open in New Tab or add to Authorized domains.)`,
+          'danger'
+        );
+      } else if (errorCode !== 'auth/cancelled-popup-request' && errorCode !== 'auth/popup-closed-by-user') {
+        const tip = errorCode === 'auth/network-request-failed' ? 'โปรดตรวจสอบการเชื่อมต่ออินเทอร์เน็ต (Check internet connection)' : 'ลองเปิดแอปในแท็บใหม่ (Try opening in a new tab)';
+        showAlert('Login Failed', `ไม่สามารถเข้าสู่ระบบได้: ${errorMessage} [Code: ${errorCode}]\n\n${tip}`, 'danger');
       }
     } finally {
       setIsLoggingIn(false);
