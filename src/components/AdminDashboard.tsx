@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication } from '../types';
 import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck } from 'lucide-react';
@@ -318,56 +318,69 @@ export default function AdminDashboard() {
     return 32; // Default fallback
   };
 
-  // Grouping logic for Admin
-  const filteredRegs = registrations.filter(r => showAllDates || r.travelDate.startsWith(selectedDate));
-  const historyRegs = registrations.filter(r => {
-    const travelDate = new Date(r.travelDate);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return travelDate < today;
-  }).sort((a, b) => new Date(b.travelDate).getTime() - new Date(a.travelDate).getTime());
-  
-  const driverWorkload = drivers.reduce((acc, driver) => {
-    const count = filteredRegs.filter(r => r.driverName === driver.name).length;
-    acc[driver.id!] = count;
-    return acc;
-  }, {} as Record<string, number>);
+  // Memoized Grouping logic for Admin
+  const filteredRegs = React.useMemo(() => 
+    registrations.filter(r => showAllDates || r.travelDate.startsWith(selectedDate)),
+    [registrations, showAllDates, selectedDate]
+  );
 
-  const groups = filteredRegs.reduce((acc, reg) => {
-    const key = `${reg.pickupPoint}-${reg.destination}`;
-    if (!acc[key]) {
-      acc[key] = {
-        point: reg.pickupPoint,
-        destination: reg.destination,
-        count: 0,
-        regs: [],
-        vehicle: reg.vehicleAssigned || 'Pending Assignment',
-        driver: reg.driverName || 'No Driver',
-        driverPhone: reg.driverPhone || ''
-      };
-    }
-    acc[key].count++;
-    acc[key].regs.push(reg);
-    
-    // If we find a specific vehicle/driver, update it (preferring specific over pending)
-    if (reg.vehicleAssigned && reg.vehicleAssigned !== 'Pending Assignment') {
-      acc[key].vehicle = reg.vehicleAssigned;
-    }
-    if (reg.driverName) {
-      acc[key].driver = reg.driverName;
-      acc[key].driverPhone = reg.driverPhone || '';
-    }
-    
-    return acc;
-  }, {} as Record<string, { 
-    point: string; 
-    destination: string; 
-    count: number; 
-    regs: Registration[];
-    vehicle: string;
-    driver: string;
-    driverPhone: string;
-  }>);
+  const historyRegs = React.useMemo(() => 
+    registrations.filter(r => {
+      const travelDate = new Date(r.travelDate);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      return travelDate < today;
+    }).sort((a, b) => new Date(b.travelDate).getTime() - new Date(a.travelDate).getTime()),
+    [registrations]
+  );
+  
+  const driverWorkload = React.useMemo(() => 
+    drivers.reduce((acc, driver) => {
+      const count = filteredRegs.filter(r => r.driverName === driver.name).length;
+      acc[driver.id!] = count;
+      return acc;
+    }, {} as Record<string, number>),
+    [drivers, filteredRegs]
+  );
+
+  const groups = React.useMemo(() => 
+    filteredRegs.reduce((acc, reg) => {
+      const key = `${reg.pickupPoint}-${reg.destination}`;
+      if (!acc[key]) {
+        acc[key] = {
+          point: reg.pickupPoint,
+          destination: reg.destination,
+          count: 0,
+          regs: [],
+          vehicle: reg.vehicleAssigned || 'Pending Assignment',
+          driver: reg.driverName || 'No Driver',
+          driverPhone: reg.driverPhone || ''
+        };
+      }
+      acc[key].count++;
+      acc[key].regs.push(reg);
+      
+      // If we find a specific vehicle/driver, update it (preferring specific over pending)
+      if (reg.vehicleAssigned && reg.vehicleAssigned !== 'Pending Assignment') {
+        acc[key].vehicle = reg.vehicleAssigned;
+      }
+      if (reg.driverName) {
+        acc[key].driver = reg.driverName;
+        acc[key].driverPhone = reg.driverPhone || '';
+      }
+      
+      return acc;
+    }, {} as Record<string, { 
+      point: string; 
+      destination: string; 
+      count: number; 
+      regs: Registration[];
+      vehicle: string;
+      driver: string;
+      driverPhone: string;
+    }>),
+    [filteredRegs]
+  );
 
   useEffect(() => {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
@@ -385,8 +398,16 @@ export default function AdminDashboard() {
 
     console.log('Fetching data for user:', currentUser.email);
 
-    // Fetch Registrations
-    const qRegs = query(collection(db, 'registrations'), orderBy('travelDate', 'asc'));
+    // Fetch Registrations (Limit to last 30 days for performance)
+    const thirtyDaysAgo = new Date();
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    const dateLimit = thirtyDaysAgo.toISOString().split('T')[0];
+
+    const qRegs = query(
+      collection(db, 'registrations'), 
+      where('travelDate', '>=', dateLimit),
+      orderBy('travelDate', 'asc')
+    );
     const unsubRegs = onSnapshot(qRegs, (snapshot) => {
       const data = snapshot.docs.map(doc => ({
         id: doc.id,

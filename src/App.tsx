@@ -101,6 +101,7 @@ export default function App() {
 
   useEffect(() => {
     let unsubscribeProfile: (() => void) | null = null;
+    const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
@@ -114,61 +115,66 @@ export default function App() {
       if (currentUser) {
         setIsAuthLoading(true);
         const userEmail = currentUser.email?.toLowerCase() || '';
-        
-        const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+        const isSuper = superAdmins.includes(userEmail);
+
+        // Fetch invitation status ONCE on login
+        let isInvited = false;
+        let inviteData: any = null;
+        try {
+          const inviteDoc = await getDoc(doc(db, 'invitedDrivers', userEmail));
+          if (inviteDoc.exists()) {
+            isInvited = true;
+            inviteData = inviteDoc.data();
+          }
+        } catch (err) {
+          console.warn("Invitation check failed:", err);
+        }
         
         // Use onSnapshot for real-time profile updates
         const profileRef = doc(db, 'userProfiles', currentUser.uid);
         unsubscribeProfile = onSnapshot(profileRef, async (profileDoc) => {
           if (profileDoc.exists()) {
             const data = profileDoc.data() as UserProfile;
-            const isSuper = superAdmins.includes(userEmail);
             
-            // Check for invitations in background
-            const inviteDoc = await getDoc(doc(db, 'invitedDrivers', userEmail));
-            const isInvited = inviteDoc.exists();
+            // Check if we need to auto-upgrade to admin or driver role
+            let needsUpdate = false;
+            const updatedFields: Partial<UserProfile> = {};
 
             if (isSuper && (data.role !== 'admin' || !data.driverId)) {
-              await setDoc(profileRef, {
-                ...data,
-                role: 'admin',
-                approvalStatus: 'approved',
-                driverId: userEmail,
-                approvedAt: data.approvedAt || serverTimestamp(),
-              }, { merge: true });
+              updatedFields.role = 'admin';
+              updatedFields.approvalStatus = 'approved';
+              updatedFields.driverId = userEmail;
+              if (!data.approvedAt) updatedFields.approvedAt = serverTimestamp();
+              needsUpdate = true;
             } else if (isInvited && data.role !== 'driver') {
-              const inviteData = inviteDoc.data();
-              await setDoc(profileRef, {
-                ...data,
-                role: 'driver',
-                approvalStatus: 'approved',
-                driverId: userEmail,
-                name: inviteData?.name || data.name,
-                phoneNumber: inviteData?.phone || data.phoneNumber,
-                isInvited: true,
-                approvedAt: data.approvedAt || inviteData?.invitedAt || serverTimestamp()
-              }, { merge: true });
+              updatedFields.role = 'driver';
+              updatedFields.approvalStatus = 'approved';
+              updatedFields.driverId = userEmail;
+              updatedFields.name = inviteData?.name || data.name;
+              updatedFields.phoneNumber = inviteData?.phone || data.phoneNumber;
+              updatedFields.isInvited = true;
+              if (!data.approvedAt) updatedFields.approvedAt = inviteData?.invitedAt || serverTimestamp();
+              needsUpdate = true;
+            }
+
+            if (needsUpdate) {
+              await setDoc(profileRef, updatedFields, { merge: true });
             } else {
               setUserProfile(data);
               setIsAuthLoading(false);
             }
           } else {
             // Create default profile
-            const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
-            const isSuper = superAdmins.includes(userEmail);
-            const inviteDoc = await getDoc(doc(db, 'invitedDrivers', userEmail));
-            const isInvited = inviteDoc.exists();
-
             const newProfile: UserProfile = {
               uid: currentUser.uid,
               email: currentUser.email || '',
-              name: (isInvited ? inviteDoc.data()?.name : (currentUser.displayName || currentUser.email?.split('@')[0])) || 'User',
+              name: (isInvited ? inviteData?.name : (currentUser.displayName || currentUser.email?.split('@')[0])) || 'User',
               role: isSuper ? 'admin' : (isInvited ? 'driver' : 'user'),
               approvalStatus: (isSuper || isInvited) ? 'approved' : undefined,
               driverId: (isSuper || isInvited) ? userEmail : undefined,
               approvedAt: (isSuper || isInvited) ? serverTimestamp() : undefined,
               isInvited: isInvited || undefined,
-              phoneNumber: isInvited ? inviteDoc.data()?.phone : undefined
+              phoneNumber: isInvited ? inviteData?.phone : undefined
             };
             await setDoc(profileRef, newProfile);
           }
