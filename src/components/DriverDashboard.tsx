@@ -40,7 +40,8 @@ function ChangeView({ center }: { center: [number, number] }) {
 }
 
 export default function DriverDashboard({ profile }: { profile: UserProfile }) {
-  const isSuperAdmin = auth.currentUser?.email?.toLowerCase() === "nitislb@gmail.com";
+  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+  const isSuperAdmin = auth.currentUser?.email?.toLowerCase() ? superAdmins.includes(auth.currentUser.email.toLowerCase()) : false;
   const effectiveDriverId = profile.driverId || (isSuperAdmin ? auth.currentUser?.email?.toLowerCase() : null);
   
   const [tasks, setTasks] = useState<Registration[]>([]);

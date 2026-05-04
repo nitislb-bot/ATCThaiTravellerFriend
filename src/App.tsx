@@ -115,12 +115,14 @@ export default function App() {
         setIsAuthLoading(true);
         const userEmail = currentUser.email?.toLowerCase() || '';
         
+        const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+        
         // Use onSnapshot for real-time profile updates
         const profileRef = doc(db, 'userProfiles', currentUser.uid);
         unsubscribeProfile = onSnapshot(profileRef, async (profileDoc) => {
           if (profileDoc.exists()) {
             const data = profileDoc.data() as UserProfile;
-            const isSuper = userEmail === "nitislb@gmail.com";
+            const isSuper = superAdmins.includes(userEmail);
             
             // Check for invitations in background
             const inviteDoc = await getDoc(doc(db, 'invitedDrivers', userEmail));
@@ -152,7 +154,8 @@ export default function App() {
             }
           } else {
             // Create default profile
-            const isSuper = userEmail === "nitislb@gmail.com";
+            const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+            const isSuper = superAdmins.includes(userEmail);
             const inviteDoc = await getDoc(doc(db, 'invitedDrivers', userEmail));
             const isInvited = inviteDoc.exists();
 
@@ -255,7 +258,8 @@ export default function App() {
     { id: 'docs', label: 'คู่มือ AppSheet', icon: BookOpen },
   ];
 
-  const isSuperAdmin = user?.email?.toLowerCase() === "nitislb@gmail.com";
+  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+  const isSuperAdmin = user?.email?.toLowerCase() ? superAdmins.includes(user.email.toLowerCase()) : false;
   const isAdmin = userProfile?.role === 'admin' || isSuperAdmin;
   const isDriver = (userProfile?.role === 'driver' && userProfile?.approvalStatus === 'approved') || isSuperAdmin;
   const isPendingApproval = userProfile?.approvalStatus === 'pending' && !isSuperAdmin;

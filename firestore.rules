@@ -37,6 +37,7 @@ service cloud.firestore {
     function isAdmin() {
       return isAuthenticated() && (
         request.auth.token.email.toLower() == "nitislb@gmail.com" ||
+        request.auth.token.email.toLower() == "sirimonsuwanno@gmail.com" ||
         (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) && getProfile().role == 'admin')
       );
     }
