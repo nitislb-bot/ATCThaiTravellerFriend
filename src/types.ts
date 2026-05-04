@@ -32,6 +32,8 @@ export interface UserProfile {
   name?: string;
   role: 'admin' | 'user' | 'driver';
   driverId?: string;
+  assignedDestination?: string;
+  assignedVehicleId?: string;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   approvedAt?: any;
   expiryDate?: any;
@@ -72,6 +74,7 @@ export interface PickupPoint {
   lat: number;
   lng: number;
   defaultDriverId?: string;
+  destinationDefaults?: Record<string, string>; // Maps destination name to driverId
 }
 
 export interface Driver {
@@ -80,6 +83,8 @@ export interface Driver {
   phone: string;
   email?: string;
   status: 'active' | 'inactive';
+  assignedDestination?: string;
+  assignedVehicleId?: string;
   joiningDate?: any;
   expiryDate?: any;
   deactivationReason?: string;

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { collection, addDoc, serverTimestamp, query, where, onSnapshot, updateDoc, doc } from 'firebase/firestore';
 import { db, auth } from '../firebase';
-import { MapPin, Phone, User, CheckCircle2, Loader2, Calendar, Ticket, Clock, AlertCircle, CheckCircle, Map as MapIcon, Share2 } from 'lucide-react';
+import { MapPin, Phone, User, CheckCircle2, Loader2, Calendar, Ticket, Clock, AlertCircle, CheckCircle, Map as MapIcon, Share2, Users } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn, handleFirestoreError, OperationType } from '../lib/utils';
 import { Registration, PickupPoint, DestinationBase, DriverLocation } from '../types';
@@ -197,12 +197,54 @@ export default function RegistrationForm() {
     const isLate = travelDateTime - now < twentyFourHoursInMs;
 
     setIsSubmitting(true);
+    
+    let driverId = null;
+    let driverName = null;
+    let driverPhone = null;
+    let vehicleAssigned = isLate ? 'Auto Rejected (Late Booking)' : 'Pending Assignment';
+
+    if (!isLate) {
+      const point = pickupPoints.find(p => p.name === data.pickupPoint);
+      const targetDriverId = point?.destinationDefaults?.[data.destination] || point?.defaultDriverId;
+      
+      if (targetDriverId) {
+        try {
+          // Import getDoc if not already there, or use dynamic import if needed
+          // But I'll assume we can use it since it's common.
+          const { getDoc, doc: fireDoc } = await import('firebase/firestore');
+          const driverRef = fireDoc(db, 'drivers', targetDriverId);
+          const driverSnap = await getDoc(driverRef);
+          
+          if (driverSnap.exists()) {
+            const drvData = driverSnap.data();
+            driverId = targetDriverId;
+            driverName = drvData.name;
+            driverPhone = drvData.phone;
+            
+            if (drvData.assignedVehicleId) {
+              const vRef = fireDoc(db, 'vehicles', drvData.assignedVehicleId);
+              const vSnap = await getDoc(vRef);
+              if (vSnap.exists()) {
+                const vData = vSnap.data();
+                vehicleAssigned = `${vData.type} (${vData.plateNumber})`;
+              }
+            }
+          }
+        } catch (e) {
+          console.error("Auto-assignment lookup failed:", e);
+        }
+      }
+    }
+
     try {
       await addDoc(collection(db, 'registrations'), {
         ...data,
         uid: currentUser.uid,
         status: isLate ? 'rejected' : 'pending',
-        vehicleAssigned: isLate ? 'Auto Rejected (Late Booking)' : 'Pending Assignment',
+        vehicleAssigned,
+        driverId,
+        driverName,
+        driverPhone,
         createdAt: serverTimestamp()
       });
       
@@ -527,18 +569,38 @@ export default function RegistrationForm() {
                       <p className="text-xs font-bold text-blue-600">{ticket.vehicleAssigned}</p>
                     </div>
                   )}
-                  {ticket.driverName && (
-                    <div className="col-span-2 mt-2 p-2 bg-slate-50 rounded-lg border border-slate-100">
-                      <p className="text-[10px] text-gray-400 font-bold uppercase mb-1">Driver Info</p>
+                  {ticket.driverName ? (
+                    <div className="col-span-2 mt-2 p-3 bg-slate-50 rounded-xl border border-slate-100 shadow-sm">
+                      <p className="text-[10px] text-slate-400 font-bold uppercase mb-1 flex items-center gap-1">
+                        <Users className="w-3 h-3" /> Assigned Driver
+                      </p>
                       <div className="flex items-center justify-between">
-                        <p className="text-xs font-bold text-slate-700">{ticket.driverName}</p>
+                        <p className="text-sm font-black text-slate-800">{ticket.driverName}</p>
                         {ticket.driverPhone && (
-                          <a href={`tel:${ticket.driverPhone}`} className="text-xs font-bold text-indigo-600 flex items-center gap-1">
-                            <Phone className="w-3 h-3" /> {ticket.driverPhone}
+                          <a href={`tel:${ticket.driverPhone}`} className="px-3 py-1 bg-indigo-600 text-white rounded-lg text-[10px] font-black flex items-center gap-1 shadow-sm shadow-indigo-100">
+                            <Phone className="w-3 h-3" /> CALL DRIVER
                           </a>
                         )}
                       </div>
                     </div>
+                  ) : (
+                    (() => {
+                      const point = pickupPoints.find(p => p.name === ticket.pickupPoint);
+                      const defaultDriverId = point?.destinationDefaults?.[ticket.destination] || point?.defaultDriverId;
+                      // Note: We don't have the full drivers list in RegistrationForm, but we can hit an API or just show 'Expected'
+                      // Actually, let's keep it simple: if there's a default, we say "System Assignment Pending"
+                      return defaultDriverId ? (
+                        <div className="col-span-2 mt-2 p-3 bg-indigo-50/50 rounded-xl border border-indigo-100 border-dashed">
+                           <p className="text-[10px] text-indigo-400 font-bold uppercase mb-1">Status Update</p>
+                           <p className="text-xs font-bold text-indigo-600">
+                             Expected Driver: {defaultDriverId === 'nitislb@gmail.com' ? 'Super Admin' : 'Route Specialist'}
+                             <span className="block text-[9px] font-medium text-indigo-400 mt-1 italic">
+                               * Final confirmation will be sent shortly.
+                             </span>
+                           </p>
+                        </div>
+                      ) : null;
+                    })()
                   )}
                 </div>
 

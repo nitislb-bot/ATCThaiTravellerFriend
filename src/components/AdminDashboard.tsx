@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication } from '../types';
-import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck } from 'lucide-react';
+import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { signOut, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
@@ -24,10 +24,11 @@ interface DriverSelectorProps {
   workload: Record<string, number>;
   placeholder?: string;
   recommendedDriverId?: string;
+  targetDestination?: string;
   className?: string;
 }
 
-function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeholder = "Select Driver", recommendedDriverId, className }: DriverSelectorProps) {
+function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeholder = "Select Driver", recommendedDriverId, targetDestination, className }: DriverSelectorProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
   
@@ -106,6 +107,11 @@ function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeho
                         {recommendedDriverId === driver.id && (
                           <span className="text-[8px] bg-amber-100 text-amber-700 px-1 rounded flex items-center gap-0.5">
                             <ShieldCheck className="w-2 h-2" /> Recommended
+                          </span>
+                        )}
+                        {targetDestination && driver.assignedDestination === targetDestination && (
+                          <span className="text-[8px] bg-emerald-100 text-emerald-700 px-1 rounded flex items-center gap-0.5">
+                            <MapPin className="w-2 h-2" /> Specialist
                           </span>
                         )}
                       </div>
@@ -236,6 +242,8 @@ export default function AdminDashboard() {
   const [isInviting, setIsInviting] = useState(false);
   const [showAddVehicleForm, setShowAddVehicleForm] = useState(false);
   const [newVehicle, setNewVehicle] = useState({ plateNumber: '', type: '', capacity: '' });
+  const [driverSearchTerm, setDriverSearchTerm] = useState('');
+  const [currentTime, setCurrentTime] = useState(new Date());
   const [showTripSummary, setShowTripSummary] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showFleetAssistant, setShowFleetAssistant] = useState(false);
@@ -381,6 +389,18 @@ export default function AdminDashboard() {
     }>),
     [filteredRegs]
   );
+  
+  const destinationStats = React.useMemo(() => {
+    return filteredRegs.reduce((acc, reg) => {
+      acc[reg.destination] = (acc[reg.destination] || 0) + 1;
+      return acc;
+    }, {} as Record<string, number>);
+  }, [filteredRegs]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
@@ -612,6 +632,35 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleSetDestinationDefaultDriver = async (pointId: string, destName: string, driverId: string) => {
+    try {
+      const point = pickupPoints.find(p => p.id === pointId);
+      if (!point) return;
+      
+      const newDefaults = { ...(point.destinationDefaults || {}), [destName]: driverId };
+      await updateDoc(firestoreDoc(db, 'pickupPoints', pointId), { destinationDefaults: newDefaults });
+      showAlert("Success", `Default driver for ${destName} updated.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `pickupPoints/${pointId}`);
+    }
+  };
+
+  const handleSetDriverDestination = async (driverId: string, destName: string) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'drivers', driverId), { assignedDestination: destName });
+      
+      const driver = drivers.find(d => d.id === driverId);
+      if (driver?.email) {
+        const profileRef = firestoreDoc(db, 'userProfiles', driver.id!); // Use driver.id as it's the uid
+        await updateDoc(profileRef, { assignedDestination: destName }).catch(() => {});
+      }
+      
+      showAlert("Success", "Driver regular route updated.");
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `drivers/${driverId}`);
+    }
+  };
+
   const handleUpdateDestination = async (id: string, lat: number, lng: number) => {
     try {
       await updateDoc(firestoreDoc(db, 'destinations', id), { lat, lng });
@@ -789,11 +838,19 @@ export default function AdminDashboard() {
     if (reg && (autoVehicle === 'Pending Assignment' || autoDriverName === 'No Driver')) {
       // 1. Check for Pickup Point Default Driver
       const point = pickupPoints.find(p => p.name === reg.pickupPoint);
-      if (point?.defaultDriverId && autoDriverName === 'No Driver') {
-        const defaultDriver = drivers.find(d => d.id === point.defaultDriverId);
+      const effectiveDefaultDriverId = point?.destinationDefaults?.[reg.destination] || point?.defaultDriverId;
+      if (effectiveDefaultDriverId && autoDriverName === 'No Driver') {
+        const defaultDriver = drivers.find(d => d.id === effectiveDefaultDriverId);
         if (defaultDriver) {
           autoDriverName = defaultDriver.name;
           autoDriverPhone = defaultDriver.phone;
+          
+          if (defaultDriver.assignedVehicleId && autoVehicle === 'Pending Assignment') {
+            const v = vehicles.find(veh => veh.id === defaultDriver.assignedVehicleId);
+            if (v) {
+              autoVehicle = `${v.type} (${v.plateNumber})`;
+            }
+          }
         }
       }
 
@@ -874,11 +931,21 @@ export default function AdminDashboard() {
   const handleDriverSelect = async (id: string, driverId: string) => {
     const driver = drivers.find(d => d.id === driverId);
     if (!driver) return;
+
+    let vehicleUpdate = {};
+    if (driver.assignedVehicleId) {
+      const v = vehicles.find(veh => veh.id === driver.assignedVehicleId);
+      if (v) {
+        vehicleUpdate = { vehicleAssigned: `${v.type} (${v.plateNumber})` };
+      }
+    }
+
     try {
       await updateDoc(firestoreDoc(db, 'registrations', id), { 
         driverName: driver.name,
         driverPhone: driver.phone,
-        driverId: driver.id
+        driverId: driver.id,
+        ...vehicleUpdate
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
@@ -889,6 +956,14 @@ export default function AdminDashboard() {
     const driver = drivers.find(d => d.id === driverId);
     if (!driver) return;
     
+    let vehicleUpdate = {};
+    if (driver.assignedVehicleId) {
+      const v = vehicles.find(veh => veh.id === driver.assignedVehicleId);
+      if (v) {
+        vehicleUpdate = { vehicleAssigned: `${v.type} (${v.plateNumber})` };
+      }
+    }
+    
     const groupRegs = filteredRegs.filter(r => r.pickupPoint === point && r.destination === destination);
     
     try {
@@ -896,7 +971,8 @@ export default function AdminDashboard() {
         updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
           driverName: driver.name,
           driverPhone: driver.phone,
-          driverId: driver.id
+          driverId: driver.id,
+          ...vehicleUpdate
         })
       );
       await Promise.all(promises);
@@ -1246,6 +1322,12 @@ export default function AdminDashboard() {
             )}
           </div>
           <p className="text-gray-500 mt-2">จัดการการเดินทางและจัดสรรยานพาหนะ</p>
+          <div className="flex items-center gap-2 mt-3 bg-indigo-50 px-3 py-1.5 rounded-xl border border-indigo-100 w-fit">
+            <Clock className="w-4 h-4 text-indigo-600 animate-pulse" />
+            <span className="text-sm font-black text-indigo-900 tabular-nums">
+              {format(currentTime, 'EEEE, d MMMM yyyy | HH:mm:ss', { locale: th })}
+            </span>
+          </div>
         </div>
         <div className="flex items-center gap-3">
           <button 
@@ -1549,40 +1631,62 @@ export default function AdminDashboard() {
                                 selectedDriverId={drivers.find(d => d.name === g.driver)?.id}
                                 onSelect={(id) => handleGroupDriverUpdate(g.point, g.destination, id)}
                                 workload={driverWorkload}
-                                recommendedDriverId={pickupPoints.find(p => p.name === g.point)?.defaultDriverId}
-                              />
-                            </div>
+                              recommendedDriverId={
+                                (() => {
+                                  const p = pickupPoints.find(p => p.name === g.point);
+                                  return p?.destinationDefaults?.[g.destination] || p?.defaultDriverId;
+                                })()
+                              }
+                            />
                           </div>
-                        ))}
+                        </div>
+                      ))}
 
-                        {isEditingPoints && (
-                          <div className="space-y-2 pt-2 border-t">
-                            <div className="space-y-1">
-                              <label className="text-[9px] font-bold text-indigo-600 uppercase">Regular Driver (Auto-Assign)</label>
-                              <DriverSelector 
-                                drivers={drivers}
-                                selectedDriverId={point.defaultDriverId}
-                                onSelect={(id) => point.id && handleSetDefaultDriver(point.id, id)}
-                                workload={driverWorkload}
-                                placeholder="Set Regular Driver"
-                              />
-                            </div>
-                            <div className="flex gap-2">
-                              <button 
-                                onClick={() => point.id && handleRenamePickupPoint(point.id, point.name)}
-                                className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-1 rounded font-bold flex-1"
-                              >
-                                Rename
-                              </button>
-                              <button 
-                                onClick={() => point.id && handleDeletePickupPoint(point.id)}
-                                className="text-[10px] bg-red-50 text-red-600 px-2 py-1 rounded font-bold flex-1"
-                              >
-                                Delete
-                              </button>
-                            </div>
+                      {isEditingPoints && (
+                        <div className="space-y-4 pt-2 border-t mt-2">
+                          <div className="space-y-1">
+                            <label className="text-[9px] font-bold text-indigo-600 uppercase">Global Default Driver</label>
+                            <DriverSelector 
+                              drivers={drivers}
+                              selectedDriverId={point.defaultDriverId}
+                              onSelect={(id) => point.id && handleSetDefaultDriver(point.id, id)}
+                              workload={driverWorkload}
+                              placeholder="Set Global Default"
+                            />
                           </div>
-                        )}
+
+                          <div className="space-y-2">
+                            <label className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Defaults by Destination</label>
+                            {destinations.map(dest => (
+                              <div key={dest.id} className="space-y-1 border-l-2 border-indigo-100 pl-2">
+                                <p className="text-[9px] font-bold text-gray-600">{dest.name}</p>
+                                <DriverSelector 
+                                  drivers={drivers}
+                                  selectedDriverId={point.destinationDefaults?.[dest.name]}
+                                  onSelect={(id) => point.id && handleSetDestinationDefaultDriver(point.id, dest.name, id)}
+                                  workload={driverWorkload}
+                                  placeholder={`No default for ${dest.name}`}
+                                />
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="flex gap-2 pt-1">
+                            <button 
+                              onClick={() => point.id && handleRenamePickupPoint(point.id, point.name)}
+                              className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-1 rounded font-black flex-1"
+                            >
+                              Rename
+                            </button>
+                            <button 
+                              onClick={() => point.id && handleDeletePickupPoint(point.id)}
+                              className="text-[10px] bg-red-50 text-red-600 px-2 py-1 rounded font-black flex-1"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       </div>
                     </Popup>
                   </Marker>
@@ -1595,30 +1699,39 @@ export default function AdminDashboard() {
         )}
       </AnimatePresence>
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-          <p className="text-xs text-gray-400 font-bold uppercase mb-1">Total Bookings</p>
-          <p className="text-3xl font-black text-indigo-600">{filteredRegs.length}</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
+          <p className="text-[10px] text-gray-400 font-bold uppercase mb-1">Total Bookings</p>
+          <p className="text-2xl font-black text-indigo-600">{filteredRegs.length}</p>
         </div>
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-          <p className="text-xs text-gray-400 font-bold uppercase mb-1">HIB Base</p>
-          <p className="text-3xl font-black text-blue-600">{filteredRegs.filter(r => r.destination === 'SLB HIB base').length}</p>
-        </div>
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-          <p className="text-xs text-gray-400 font-bold uppercase mb-1">SIB Base</p>
-          <p className="text-3xl font-black text-emerald-600">{filteredRegs.filter(r => r.destination === 'SLB SIB base').length}</p>
-        </div>
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-          <p className="text-xs text-gray-400 font-bold uppercase mb-1">Pending / Verified</p>
+        
+        {Object.entries(destinationStats).map(([dest, count]) => {
+          const isHIB = dest.toLowerCase().includes('hib');
+          const isSIB = dest.toLowerCase().includes('sib');
+          const colorClass = isHIB ? 'text-blue-600' : isSIB ? 'text-emerald-600' : 'text-purple-600';
+          
+          return (
+            <div key={dest} className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
+              <p className="text-[10px] text-gray-400 font-bold uppercase mb-1 truncate" title={dest}>{dest}</p>
+              <div className="flex items-baseline gap-1">
+                <p className={cn("text-2xl font-black", colorClass)}>{count}</p>
+                <span className="text-[10px] font-bold text-gray-300">Pax</span>
+              </div>
+            </div>
+          );
+        })}
+
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
+          <p className="text-[10px] text-gray-400 font-bold uppercase mb-1">Pending / Verified</p>
           <div className="flex items-baseline gap-2">
-            <p className="text-3xl font-black text-orange-500">{filteredRegs.filter(r => r.status === 'pending').length}</p>
+            <p className="text-2xl font-black text-orange-500">{filteredRegs.filter(r => r.status === 'pending').length}</p>
             <span className="text-gray-300">/</span>
-            <p className="text-xl font-bold text-indigo-500">{filteredRegs.filter(r => r.status === 'verified').length}</p>
+            <p className="text-lg font-bold text-indigo-500">{filteredRegs.filter(r => r.status === 'verified').length}</p>
           </div>
         </div>
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-          <p className="text-xs text-gray-400 font-bold uppercase mb-1">Acknowledged</p>
-          <p className="text-3xl font-black text-green-600">{filteredRegs.filter(r => r.status === 'acknowledged').length}</p>
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
+          <p className="text-[10px] text-gray-400 font-bold uppercase mb-1">Acknowledged</p>
+          <p className="text-2xl font-black text-green-600">{filteredRegs.filter(r => r.status === 'acknowledged').length}</p>
         </div>
       </div>
 
@@ -1687,7 +1800,13 @@ export default function AdminDashboard() {
                       selectedDriverId={drivers.find(d => d.name === group.driver)?.id}
                       onSelect={(id) => handleGroupDriverUpdate(group.point, group.destination, id)}
                       workload={driverWorkload}
-                      recommendedDriverId={pickupPoints.find(p => p.name === group.point)?.defaultDriverId}
+                      targetDestination={group.destination}
+                      recommendedDriverId={
+                        (() => {
+                          const p = pickupPoints.find(p => p.name === group.point);
+                          return p?.destinationDefaults?.[group.destination] || p?.defaultDriverId;
+                        })()
+                      }
                       placeholder="Quick Assign Driver"
                     />
                   </div>
@@ -1712,8 +1831,7 @@ export default function AdminDashboard() {
               <table className="w-full text-left">
                 <thead>
                   <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider bg-gray-50">
-                    <th className="px-6 py-4">Employee</th>
-                    <th className="px-6 py-4">Pickup / Destination</th>
+                    <th className="px-6 py-4">Passenger / Route</th>
                     <th className="px-6 py-4">Vehicle / Driver</th>
                     <th className="px-6 py-4">Status / Delay</th>
                     <th className="px-6 py-4 text-right">Action</th>
@@ -1723,34 +1841,46 @@ export default function AdminDashboard() {
                   {filteredRegs.map((reg) => (
                     <tr key={reg.id} className="hover:bg-gray-50/50 transition-colors">
                       <td className="px-6 py-4">
-                        <div className="flex flex-col">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-gray-900">{reg.fullName}</span>
-                            <span className="text-[10px] font-mono bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded border border-slate-200" title="Booking ID">
-                              #{reg.id?.substring(0, 8).toUpperCase()}
-                            </span>
+                        <div className="flex flex-col gap-3">
+                          <div className="flex flex-col border-b border-gray-100 pb-2 mb-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-gray-900">{reg.fullName}</span>
+                              <span className="text-[9px] font-mono bg-indigo-50 text-indigo-600 px-1.5 py-0.5 rounded border border-indigo-100" title="Booking ID">
+                                #{reg.id?.substring(0, 8).toUpperCase()}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 text-[10px] text-gray-500">
+                               <Phone className="w-3 h-3 text-gray-300" />
+                               {reg.phoneNumber}
+                            </div>
                           </div>
-                          <span className="text-xs text-gray-500">{reg.phoneNumber}</span>
+
+                          <div className="flex flex-col gap-2">
+                            <label className="text-[8px] font-black text-gray-400 uppercase tracking-widest pl-1">Pickup Point</label>
+                            <select 
+                              value={reg.pickupPoint}
+                              onChange={(e) => reg.id && handlePickupPointUpdate(reg.id, e.target.value)}
+                              className="text-[11px] font-bold border border-gray-200 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 bg-white"
+                            >
+                              <option value="Pending Admin Assignment">Assign Pickup Point</option>
+                              {pickupPoints.map(p => (
+                                <option key={p.id} value={p.name}>{p.name}</option>
+                              ))}
+                            </select>
+                            <div className="flex items-center gap-1.5 pl-1">
+                              <MapPin className="w-3.5 h-3.5 text-indigo-500" />
+                              <div className="flex flex-col">
+                                <span className="text-[8px] text-gray-400 font-bold uppercase tracking-widest">Destination</span>
+                                <span className="text-xs text-indigo-700 font-black">{reg.destination}</span>
+                              </div>
+                            </div>
+                          </div>
+                          
                           {reg.createdAt && (
-                            <span className="text-[9px] text-indigo-400 font-bold mt-1 uppercase tracking-tighter">
-                              Booked: {format(reg.createdAt.toDate(), 'dd MMM yyyy HH:mm')}
+                            <span className="text-[8px] text-gray-400 font-medium italic pl-1">
+                              Booked: {format(reg.createdAt.toDate(), 'dd MMM HH:mm')}
                             </span>
                           )}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="flex flex-col gap-2">
-                          <select 
-                            value={reg.pickupPoint}
-                            onChange={(e) => reg.id && handlePickupPointUpdate(reg.id, e.target.value)}
-                            className="text-[10px] border border-gray-200 rounded px-1 py-0.5 outline-none focus:ring-1 focus:ring-indigo-500"
-                          >
-                            <option value="Pending Admin Assignment">Assign Pickup Point</option>
-                            {pickupPoints.map(p => (
-                              <option key={p.id} value={p.name}>{p.name}</option>
-                            ))}
-                          </select>
-                          <span className="text-[10px] text-indigo-500 font-bold">{reg.destination}</span>
                         </div>
                       </td>
                       <td className="px-6 py-4">
@@ -1791,7 +1921,13 @@ export default function AdminDashboard() {
                               selectedDriverId={drivers.find(d => d.name === reg.driverName)?.id}
                               onSelect={(id) => reg.id && handleDriverSelect(reg.id, id)}
                               workload={driverWorkload}
-                              recommendedDriverId={pickupPoints.find(p => p.name === reg.pickupPoint)?.defaultDriverId}
+                              targetDestination={reg.destination}
+                              recommendedDriverId={
+                                (() => {
+                                  const p = pickupPoints.find(p => p.name === reg.pickupPoint);
+                                  return p?.destinationDefaults?.[reg.destination] || p?.defaultDriverId;
+                                })()
+                              }
                             />
                             <input 
                               type="text"
@@ -2168,6 +2304,78 @@ export default function AdminDashboard() {
             </div>
           </div>
         </motion.div>
+      ) : activeTab === 'assignments' ? (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-black text-slate-800 flex items-center gap-2">
+              <Briefcase className="w-5 h-5 text-indigo-600" />
+              Route Driver Assignments
+            </h2>
+          </div>
+
+          <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-100">
+                    <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-wider">Pickup Point</th>
+                    {destinations.map(dest => (
+                      <th key={dest.id} className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-wider min-w-[200px]">
+                        To: {dest.name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-50">
+                  {pickupPoints.map(point => (
+                    <tr key={point.id} className="hover:bg-slate-50/50 transition-colors">
+                      <td className="px-6 py-4">
+                        <div className="flex flex-col">
+                          <span className="font-bold text-slate-900">{point.name}</span>
+                          <span className="text-[10px] text-indigo-500 font-bold uppercase">Pickup Base</span>
+                        </div>
+                      </td>
+                      {destinations.map(dest => (
+                        <td key={dest.id} className="px-6 py-4">
+                          <div className="space-y-1">
+                            <label className="text-[9px] font-black text-slate-400 uppercase block">Assign Default Driver</label>
+                            <DriverSelector 
+                              drivers={drivers}
+                              selectedDriverId={point.destinationDefaults?.[dest.name] || point.defaultDriverId}
+                              onSelect={(id) => point.id && handleSetDestinationDefaultDriver(point.id, dest.name, id)}
+                              workload={driverWorkload}
+                              targetDestination={dest.name}
+                              placeholder="Choose Driver for Route"
+                            />
+                            {point.destinationDefaults?.[dest.name] ? (
+                              <p className="text-[10px] text-emerald-600 font-bold flex items-center gap-1">
+                                <CheckCircle className="w-3 h-3" /> Specific Route Default
+                              </p>
+                            ) : point.defaultDriverId ? (
+                              <p className="text-[10px] text-slate-400 font-medium">Using point general default</p>
+                            ) : null}
+                          </div>
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-indigo-50 p-6 rounded-3xl border border-indigo-100">
+            <h3 className="text-sm font-black text-indigo-900 flex items-center gap-2 mb-2">
+              <Zap className="w-4 h-4" />
+              How it works
+            </h3>
+            <p className="text-xs text-indigo-700 leading-relaxed">
+              When a passenger books a trip, the system evaluates the <strong>Pickup → Destination</strong> pair. 
+              If a specific driver is assigned in the table above, they will be auto-assigned to the passenger's ticket 
+              immediately upon booking verification. This allows you to scale by pre-allocating drivers to common routes.
+            </p>
+          </div>
+        </div>
       ) : activeTab === 'drivers' ? (
         <motion.div 
           initial={{ opacity: 0, y: 20 }}
@@ -2279,18 +2487,38 @@ export default function AdminDashboard() {
               )}
             </AnimatePresence>
 
+            {/* Driver Search Bar */}
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <input
+                type="text"
+                placeholder="Search drivers by name, phone or email..."
+                value={driverSearchTerm}
+                onChange={(e) => setDriverSearchTerm(e.target.value)}
+                className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-2xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all shadow-sm text-sm"
+              />
+            </div>
+
             <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
               <table className="w-full text-left">
                 <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase">
                   <tr>
                     <th className="px-6 py-4">Name</th>
                     <th className="px-6 py-4">Phone</th>
+                    <th className="px-6 py-4">Regular Route</th>
                     <th className="px-6 py-4">Status / Expiry</th>
                     <th className="px-6 py-4 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50">
-                  {drivers.map(driver => {
+                  {drivers.filter(driver => {
+                    const search = driverSearchTerm.toLowerCase();
+                    return (
+                      driver.name.toLowerCase().includes(search) ||
+                      driver.phone.includes(search) ||
+                      driver.email?.toLowerCase().includes(search)
+                    );
+                  }).map(driver => {
                     const app = driverApplications.find(a => a.uid === driver.id);
                     const expiryDate = driver.expiryDate || app?.expiryDate;
                     const isExpired = expiryDate && new Date(expiryDate.toDate()) < new Date();
@@ -2319,6 +2547,25 @@ export default function AdminDashboard() {
                         <td className="px-6 py-4">
                           <p className="text-sm text-gray-600">{driver.phone}</p>
                           <p className="text-[10px] text-gray-400">{driver.email}</p>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex flex-col gap-1">
+                            <select
+                              value={driver.assignedDestination || ''}
+                              onChange={(e) => driver.id && handleSetDriverDestination(driver.id, e.target.value)}
+                              className="text-[10px] font-bold bg-indigo-50 text-indigo-700 border-none rounded-lg py-1 px-2 focus:ring-0 outline-none w-32"
+                            >
+                              <option value="">No Regular Route</option>
+                              {destinations.map(d => (
+                                <option key={d.id} value={d.name}>{d.name}</option>
+                              ))}
+                            </select>
+                            {driver.assignedDestination && (
+                              <span className="text-[9px] text-emerald-600 font-bold flex items-center gap-1">
+                                <CheckCircle className="w-2.5 h-2.5" /> Assigned
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-6 py-4">
                           <div className="flex flex-col gap-2">
