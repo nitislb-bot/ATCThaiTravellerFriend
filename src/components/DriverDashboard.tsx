@@ -7,7 +7,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { cn, handleFirestoreError, OperationType } from '../lib/utils';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
-import { format, isToday, parseISO } from 'date-fns';
+import { format, isToday, isTomorrow, parseISO } from 'date-fns';
 import Modal from './Modal';
 
 // Custom icon for Driver (Blue Car)
@@ -49,7 +49,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   const [destinations, setDestinations] = useState<DestinationBase[]>([]);
   const [loading, setLoading] = useState(true);
   const [currentLocation, setCurrentLocation] = useState<[number, number] | null>(null);
-  const [activeTab, setActiveTab] = useState<'tasks' | 'calendar' | 'map' | 'profile' | 'fleet'>('tasks');
+  const [activeTab, setActiveTab] = useState<'tasks' | 'tomorrow' | 'calendar' | 'map' | 'profile' | 'fleet'>('tasks');
   const [myApplication, setMyApplication] = useState<DriverApplication | null>(null);
   const [driverRecord, setDriverRecord] = useState<Driver | null>(null);
   const [showStatusModal, setShowStatusModal] = useState(false);
@@ -274,7 +274,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   };
 
   // Use useMemo for heavy filtering and sorting to prevent lagging UI
-  const { todayTasks, upcomingTasks } = React.useMemo(() => {
+  const { todayTasks, tomorrowTasks, upcomingTasks } = React.useMemo(() => {
     // 1. Sort all tasks by date in memory
     const sorted = [...tasks].sort((a, b) => {
       const dateA = a.travelDate || '';
@@ -285,9 +285,10 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
 
     // 2. Filter into categories
     const today = sorted.filter(t => isToday(parseISO(t.travelDate)));
-    const upcoming = sorted.filter(t => !isToday(parseISO(t.travelDate))).slice(0, 20); // Limit to 20 for performance
+    const tomorrow = sorted.filter(t => isTomorrow(parseISO(t.travelDate)));
+    const upcoming = sorted.filter(t => !isToday(parseISO(t.travelDate)) && !isTomorrow(parseISO(t.travelDate))).slice(0, 20); // Limit to 20 for performance
 
-    return { todayTasks: today, upcomingTasks: upcoming };
+    return { todayTasks: today, tomorrowTasks: tomorrow, upcomingTasks: upcoming };
   }, [tasks]);
 
   const handleRefresh = () => {
@@ -434,10 +435,11 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
       </div>
 
       {/* Tabs */}
-      <div className="flex bg-white p-1.5 rounded-2xl shadow-sm border border-slate-100 overflow-x-auto">
+      <div className="flex bg-white p-1.5 rounded-2xl shadow-sm border border-slate-100 overflow-x-auto thin-scrollbar">
         {[
-          { id: 'tasks', label: 'Today Tasks', icon: List },
-          { id: 'calendar', label: 'Calendar', icon: Calendar },
+          { id: 'tasks', label: 'Today', icon: List },
+          { id: 'tomorrow', label: 'Tomorrow', icon: Calendar },
+          { id: 'calendar', label: 'Upcoming', icon: Calendar },
           { id: 'map', label: 'Live Map', icon: MapIcon },
           { id: 'profile', label: 'My Profile', icon: User },
           ...(isSuperAdmin ? [{ id: 'fleet', label: 'Fleet Management', icon: Users }] : []),
@@ -643,6 +645,57 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                   <List className="w-8 h-8" />
                 </div>
                 <p className="text-slate-400 font-medium">No tasks assigned for today.</p>
+              </div>
+            )}
+          </motion.div>
+        )}
+
+        {activeTab === 'tomorrow' && (
+          <motion.div
+            key="tomorrow"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            className="space-y-4"
+          >
+            <h3 className="text-lg font-bold text-slate-800 px-2">Assignments for Tomorrow</h3>
+            {tomorrowTasks.length > 0 ? (
+              tomorrowTasks.map((task) => (
+                <div key={task.id} className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100 group">
+                  <div className="flex justify-between items-start mb-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 bg-indigo-50 rounded-xl flex items-center justify-center text-indigo-600">
+                        <User className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h4 className="font-bold text-slate-900">{task.fullName}</h4>
+                        <p className="text-xs text-slate-500">{task.phoneNumber}</p>
+                      </div>
+                    </div>
+                    <span className="px-3 py-1 bg-indigo-50 text-indigo-600 rounded-full text-[10px] font-black uppercase tracking-wider">
+                      Scheduled
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="bg-slate-50 p-3 rounded-2xl">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Pickup Point</p>
+                      <p className="text-sm font-bold text-slate-700">{task.pickupPoint}</p>
+                      <p className="text-xs text-indigo-600 font-bold mt-1">{task.pickupTime}</p>
+                    </div>
+                    <div className="bg-slate-50 p-3 rounded-2xl">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Destination</p>
+                      <p className="text-sm font-bold text-slate-700">{task.destination}</p>
+                    </div>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="bg-white p-12 rounded-3xl border border-dashed border-slate-200 text-center space-y-3">
+                <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto text-slate-300">
+                  <Calendar className="w-8 h-8" />
+                </div>
+                <p className="text-slate-400 font-medium">No tasks assigned for tomorrow.</p>
               </div>
             )}
           </motion.div>
