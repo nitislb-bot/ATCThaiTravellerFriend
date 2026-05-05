@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { collection, query, where, onSnapshot, doc, updateDoc, setDoc, serverTimestamp, orderBy } from 'firebase/firestore';
 import { db, auth } from '../firebase';
-import { Registration, DriverLocation, UserProfile, Driver, PickupPoint, DriverApplication, Vehicle } from '../types';
+import { Registration, DriverLocation, UserProfile, Driver, PickupPoint, DriverApplication, Vehicle, DestinationBase } from '../types';
 import { MapPin, Navigation, Calendar, List, Play, Square, Loader2, CheckCircle, Clock, Phone, User, Map as MapIcon, ChevronRight, Car, Users, FileText, Trash2, Mail, ShieldCheck, CreditCard, Award, Power, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn, handleFirestoreError, OperationType } from '../lib/utils';

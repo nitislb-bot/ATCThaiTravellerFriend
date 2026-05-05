@@ -93,11 +93,11 @@ service cloud.firestore {
              data.travelDate is string &&
              data.status in validStatuses &&
              (!('driverId' in data) || data.driverId is string || data.driverId == null) &&
-             (!('pickupPoint' in data) || data.pickupPoint is string) &&
-             (!('pickupTime' in data) || data.pickupTime is string) &&
-             (!('vehicleAssigned' in data) || data.vehicleAssigned is string) &&
-             (!('driverName' in data) || data.driverName is string) &&
-             (!('driverPhone' in data) || data.driverPhone is string) &&
+             (!('pickupPoint' in data) || data.pickupPoint is string || data.pickupPoint == null) &&
+             (!('pickupTime' in data) || data.pickupTime is string || data.pickupTime == null) &&
+             (!('vehicleAssigned' in data) || data.vehicleAssigned is string || data.vehicleAssigned == null) &&
+             (!('driverName' in data) || data.driverName is string || data.driverName == null) &&
+             (!('driverPhone' in data) || data.driverPhone is string || data.driverPhone == null) &&
              (!('delayMessage' in data) || data.delayMessage is string) &&
              (!('pickedUpAt' in data) || data.pickedUpAt is timestamp || data.pickedUpAt == null) &&
              (!('completedAt' in data) || data.completedAt is timestamp || data.completedAt == null) &&

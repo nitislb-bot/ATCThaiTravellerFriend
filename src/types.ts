@@ -15,7 +15,7 @@ export interface Registration {
   };
   pickupPoint: string;
   pickupTime?: string;
-  vehicleAssigned?: VehicleType;
+  vehicleAssigned?: string;
   driverName?: string;
   driverPhone?: string;
   driverId?: string;

@@ -148,6 +148,20 @@ export default function App() {
               updatedFields.driverId = currentUser.uid;
               if (!data.approvedAt) updatedFields.approvedAt = serverTimestamp();
               needsUpdate = true;
+
+              // Ensure super admin is also in 'drivers' collection for assignment
+              const driverRef = doc(db, 'drivers', currentUser.uid);
+              getDoc(driverRef).then(snap => {
+                if (!snap.exists()) {
+                  setDoc(driverRef, {
+                    name: currentUser.displayName || userEmail.split('@')[0],
+                    phone: 'Internal',
+                    status: 'active',
+                    email: userEmail,
+                    addedAt: serverTimestamp()
+                  });
+                }
+              });
             } else if ((isInvited || isAutoDriver) && (data.role !== 'driver' || data.driverId !== currentUser.uid)) {
               updatedFields.role = 'driver';
               updatedFields.approvalStatus = 'approved';

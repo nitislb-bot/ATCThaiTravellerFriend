@@ -5,7 +5,7 @@ import { db, auth } from '../firebase';
 import { MapPin, Phone, User, CheckCircle2, Loader2, Calendar, Ticket, Clock, AlertCircle, CheckCircle, Map as MapIcon, Share2, Users } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn, handleFirestoreError, OperationType } from '../lib/utils';
-import { Registration, PickupPoint, DestinationBase, DriverLocation } from '../types';
+import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication } from '../types';
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { format } from 'date-fns';
 import { th } from 'date-fns/locale';
@@ -80,6 +80,8 @@ export default function RegistrationForm() {
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
   const [destinations, setDestinations] = useState<DestinationBase[]>([]);
   const [driverLocations, setDriverLocations] = useState<DriverLocation[]>([]);
+  const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
 
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [modal, setModal] = useState<{
@@ -130,9 +132,21 @@ export default function RegistrationForm() {
       handleFirestoreError(error, OperationType.LIST, 'destinations');
     });
 
+    // Fetch Drivers (needed for auto-assignment specialists)
+    const unsubDrivers = onSnapshot(collection(db, 'drivers'), (snapshot) => {
+      setDrivers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Driver[]);
+    });
+
+    // Fetch Vehicles (needed for auto-assignment)
+    const unsubVehicles = onSnapshot(collection(db, 'vehicles'), (snapshot) => {
+      setVehicles(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Vehicle[]);
+    });
+
     return () => {
       unsubPoints();
       unsubDestinations();
+      unsubDrivers();
+      unsubVehicles();
     };
   }, []);
 
@@ -205,30 +219,27 @@ export default function RegistrationForm() {
 
     if (!isLate) {
       const point = pickupPoints.find(p => p.name === data.pickupPoint);
-      const targetDriverId = point?.destinationDefaults?.[data.destination] || point?.defaultDriverId;
+      let targetDriverId = point?.destinationDefaults?.[data.destination] || point?.defaultDriverId;
       
+      // Specialist fallback
+      if (!targetDriverId) {
+        const specialist = drivers.find(d => d.assignedDestination === data.destination);
+        if (specialist) {
+          targetDriverId = specialist.id;
+        }
+      }
+
       if (targetDriverId) {
-        try {
-          const driverRef = doc(db, 'drivers', targetDriverId);
-          const driverSnap = await getDoc(driverRef);
+        const drv = drivers.find(d => d.id === targetDriverId);
+        if (drv) {
+          driverId = targetDriverId;
+          driverName = drv.name;
+          driverPhone = drv.phone;
           
-          if (driverSnap.exists()) {
-            const drvData = driverSnap.data();
-            driverId = targetDriverId;
-            driverName = drvData.name;
-            driverPhone = drvData.phone;
-            
-            if (drvData.assignedVehicleId) {
-              const vRef = doc(db, 'vehicles', drvData.assignedVehicleId);
-              const vSnap = await getDoc(vRef);
-              if (vSnap.exists()) {
-                const vData = vSnap.data();
-                vehicleAssigned = `${vData.type} (${vData.plateNumber})`;
-              }
-            }
+          if (drv.assignedVehicleId) {
+            const v = vehicles.find(veh => veh.id === drv.assignedVehicleId);
+            if (v) vehicleAssigned = `${v.type} (${v.plateNumber})`;
           }
-        } catch (e) {
-          console.error("Auto-assignment lookup failed:", e);
         }
       }
     }

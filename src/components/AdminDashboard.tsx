@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication } from '../types';
-import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search } from 'lucide-react';
+import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search, ChevronDown, Sparkles } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { signOut, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
@@ -15,7 +15,6 @@ import { th } from 'date-fns/locale';
 import Modal from './Modal';
 import PromptModal from './PromptModal';
 import FleetAssistant from './FleetAssistant';
-import { Search, ChevronDown, Sparkles } from 'lucide-react';
 
 interface DriverSelectorProps {
   drivers: Driver[];
@@ -222,7 +221,7 @@ export default function AdminDashboard() {
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [showAllDates, setShowAllDates] = useState(false);
   const [showMap, setShowMap] = useState(true);
-  const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings'>('daily');
+  const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings' | 'assignments'>('daily');
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(auth.currentUser);
   const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
   const isSuperAdmin = currentUser?.email?.toLowerCase() ? superAdmins.includes(currentUser.email.toLowerCase()) : false;
@@ -949,6 +948,26 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleDestinationUpdate = async (id: string, destination: string) => {
+    const reg = registrations.find(r => r.id === id);
+    if (!reg) return;
+
+    // Determine auto-assignment based on new destination
+    const { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId } = getAutoAssignmentForReg({ ...reg, destination } as any);
+
+    try {
+      await updateDoc(firestoreDoc(db, 'registrations', id), { 
+        destination,
+        vehicleAssigned: autoVehicle,
+        driverName: autoDriverName,
+        driverPhone: autoDriverPhone,
+        driverId: autoDriverId
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+    }
+  };
+
   const handleDriverUpdate = async (id: string, field: 'driverName' | 'driverPhone' | 'delayMessage', value: string) => {
     try {
       await updateDoc(firestoreDoc(db, 'registrations', id), { [field]: value });
@@ -1346,28 +1365,46 @@ export default function AdminDashboard() {
   const [isDragging, setIsDragging] = useState(false);
   const [startX, setStartX] = useState(0);
   const [scrollLeft, setScrollLeft] = useState(0);
+  const [hasMoved, setHasMoved] = useState(false);
 
   const onMouseDown = (e: React.MouseEvent) => {
     if (!tableRef.current) return;
-    setIsDragging(true);
+    // Don't start drag if clicking on buttons, inputs, selects or DriverSelector
+    if ((e.target as HTMLElement).closest('button, input, select, .relative')) return;
+    
+    setHasMoved(false);
     setStartX(e.pageX - tableRef.current.offsetLeft);
     setScrollLeft(tableRef.current.scrollLeft);
   };
 
   const onMouseLeave = () => {
     setIsDragging(false);
+    setHasMoved(false);
   };
 
   const onMouseUp = () => {
     setIsDragging(false);
+    setHasMoved(false);
   };
 
   const onMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging || !tableRef.current) return;
-    e.preventDefault();
+    if (!tableRef.current || e.buttons !== 1) {
+      if (isDragging) setIsDragging(false);
+      return;
+    }
+    
     const x = e.pageX - tableRef.current.offsetLeft;
     const walk = (x - startX) * 1.5;
-    tableRef.current.scrollLeft = scrollLeft - walk;
+    
+    if (!isDragging && Math.abs(x - startX) > 5) {
+      setIsDragging(true);
+      setHasMoved(true);
+    }
+
+    if (isDragging) {
+      e.preventDefault();
+      tableRef.current.scrollLeft = scrollLeft - walk;
+    }
   };
 
   if (loading) {
@@ -1950,9 +1987,17 @@ export default function AdminDashboard() {
                             </select>
                             <div className="flex items-center gap-1.5 pl-1">
                               <MapPin className="w-3.5 h-3.5 text-indigo-500" />
-                              <div className="flex flex-col">
-                                <span className="text-[8px] text-gray-400 font-bold uppercase tracking-widest">Destination</span>
-                                <span className="text-xs text-indigo-700 font-black">{reg.destination}</span>
+                              <div className="flex flex-col gap-1">
+                                <span className="text-[8px] text-gray-400 font-bold uppercase tracking-widest pl-1">Destination</span>
+                                <select 
+                                  value={reg.destination}
+                                  onChange={(e) => reg.id && handleDestinationUpdate(reg.id, e.target.value)}
+                                  className="text-[11px] font-bold border border-gray-200 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-indigo-100 bg-white text-indigo-700"
+                                >
+                                  {destinations.map(d => (
+                                    <option key={d.id} value={d.name}>{d.name}</option>
+                                  ))}
+                                </select>
                               </div>
                             </div>
                           </div>
