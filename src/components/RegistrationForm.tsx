@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
-import { collection, addDoc, serverTimestamp, query, where, onSnapshot, updateDoc, doc } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, query, where, onSnapshot, updateDoc, doc, getDoc } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { MapPin, Phone, User, CheckCircle2, Loader2, Calendar, Ticket, Clock, AlertCircle, CheckCircle, Map as MapIcon, Share2, Users } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -209,10 +209,7 @@ export default function RegistrationForm() {
       
       if (targetDriverId) {
         try {
-          // Import getDoc if not already there, or use dynamic import if needed
-          // But I'll assume we can use it since it's common.
-          const { getDoc, doc: fireDoc } = await import('firebase/firestore');
-          const driverRef = fireDoc(db, 'drivers', targetDriverId);
+          const driverRef = doc(db, 'drivers', targetDriverId);
           const driverSnap = await getDoc(driverRef);
           
           if (driverSnap.exists()) {
@@ -222,7 +219,7 @@ export default function RegistrationForm() {
             driverPhone = drvData.phone;
             
             if (drvData.assignedVehicleId) {
-              const vRef = fireDoc(db, 'vehicles', drvData.assignedVehicleId);
+              const vRef = doc(db, 'vehicles', drvData.assignedVehicleId);
               const vSnap = await getDoc(vRef);
               if (vSnap.exists()) {
                 const vData = vSnap.data();

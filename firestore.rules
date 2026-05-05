@@ -36,8 +36,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isAuthenticated() && (
-        request.auth.token.email.toLower() == "nitislb@gmail.com" ||
-        request.auth.token.email.toLower() == "sirimonsuwanno@gmail.com" ||
+        request.auth.token.email.lower() == "nitislb@gmail.com" ||
+        request.auth.token.email.lower() == "sirimonsuwanno@gmail.com" ||
         (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) && getProfile().role == 'admin')
       );
     }
@@ -92,6 +92,7 @@ service cloud.firestore {
              data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 100 &&
              data.travelDate is string &&
              data.status in validStatuses &&
+             (!('driverId' in data) || data.driverId is string || data.driverId == null) &&
              (!('pickupPoint' in data) || data.pickupPoint is string) &&
              (!('pickupTime' in data) || data.pickupTime is string) &&
              (!('vehicleAssigned' in data) || data.vehicleAssigned is string) &&
@@ -108,7 +109,7 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isValidRegistration(request.resource.data) && request.resource.data.uid == request.auth.uid;
       
       // Only admins can read all, users can read their own, drivers can read assigned
-      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid) || (isDriver() && (resource.data.driverName != null || resource.data.driverId == request.auth.token.email.lower()));
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid) || (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.driverId == request.auth.token.email.lower()));
       
       // Admins can delete
       allow delete: if isAdmin();
@@ -119,7 +120,7 @@ service cloud.firestore {
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
          request.resource.data.status == 'acknowledged' &&
          isValidRegistration(request.resource.data)) ||
-        (isDriver() && 
+        (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.driverId == request.auth.token.email.lower()) &&
          request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'pickedUpAt', 'completedAt']) &&
          isValidRegistration(request.resource.data));
     }
@@ -139,7 +140,7 @@ service cloud.firestore {
 
     match /driverLocations/{driverId} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && (request.auth.uid == driverId || request.auth.token.email.toLower() == driverId.toLower());
+      allow write: if isAuthenticated() && (request.auth.uid == driverId || request.auth.token.email.lower() == driverId.lower());
     }
 
     match /driverApplications/{appId} {

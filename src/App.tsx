@@ -102,6 +102,7 @@ export default function App() {
   useEffect(() => {
     let unsubscribeProfile: (() => void) | null = null;
     const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+    const autoDriverEmails = ["woraphat528@gmail.com", "pumin_fill@hotmail.com"];
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
@@ -116,6 +117,7 @@ export default function App() {
         setIsAuthLoading(true);
         const userEmail = currentUser.email?.toLowerCase() || '';
         const isSuper = superAdmins.includes(userEmail);
+        const isAutoDriver = autoDriverEmails.includes(userEmail);
 
         // Fetch invitation status ONCE on login
         let isInvited = false;
@@ -140,16 +142,16 @@ export default function App() {
             let needsUpdate = false;
             const updatedFields: Partial<UserProfile> = {};
 
-            if (isSuper && (data.role !== 'admin' || !data.driverId)) {
+            if (isSuper && (data.role !== 'admin' || data.driverId !== currentUser.uid)) {
               updatedFields.role = 'admin';
               updatedFields.approvalStatus = 'approved';
-              updatedFields.driverId = userEmail;
+              updatedFields.driverId = currentUser.uid;
               if (!data.approvedAt) updatedFields.approvedAt = serverTimestamp();
               needsUpdate = true;
-            } else if (isInvited && data.role !== 'driver') {
+            } else if ((isInvited || isAutoDriver) && (data.role !== 'driver' || data.driverId !== currentUser.uid)) {
               updatedFields.role = 'driver';
               updatedFields.approvalStatus = 'approved';
-              updatedFields.driverId = userEmail;
+              updatedFields.driverId = currentUser.uid;
               updatedFields.name = inviteData?.name || data.name;
               updatedFields.phoneNumber = inviteData?.phone || data.phoneNumber;
               updatedFields.isInvited = true;
@@ -169,11 +171,11 @@ export default function App() {
               uid: currentUser.uid,
               email: currentUser.email || '',
               name: (isInvited ? inviteData?.name : (currentUser.displayName || currentUser.email?.split('@')[0])) || 'User',
-              role: isSuper ? 'admin' : (isInvited ? 'driver' : 'user'),
-              approvalStatus: (isSuper || isInvited) ? 'approved' : undefined,
-              driverId: (isSuper || isInvited) ? userEmail : undefined,
-              approvedAt: (isSuper || isInvited) ? serverTimestamp() : undefined,
-              isInvited: isInvited || undefined,
+              role: isSuper ? 'admin' : ((isInvited || isAutoDriver) ? 'driver' : 'user'),
+              approvalStatus: (isSuper || isInvited || isAutoDriver) ? 'approved' : undefined,
+              driverId: (isSuper || isInvited || isAutoDriver) ? currentUser.uid : undefined,
+              approvedAt: (isSuper || isInvited || isAutoDriver) ? serverTimestamp() : undefined,
+              isInvited: (isInvited || isAutoDriver) || undefined,
               phoneNumber: isInvited ? inviteData?.phone : undefined
             };
             await setDoc(profileRef, newProfile);

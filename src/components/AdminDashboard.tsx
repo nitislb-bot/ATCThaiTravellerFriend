@@ -823,6 +823,48 @@ export default function AdminDashboard() {
     }
   };
 
+  const getAutoAssignmentForReg = (reg: Registration, currentPoint?: string) => {
+    let autoVehicle = reg.vehicleAssigned || 'Pending Assignment';
+    let autoDriverName = reg.driverName || 'No Driver';
+    let autoDriverPhone = reg.driverPhone || '';
+    let autoDriverId = reg.driverId || null;
+
+    const pointName = currentPoint || reg.pickupPoint;
+
+    // 1. Check for Pickup Point Default Driver
+    const point = pickupPoints.find(p => p.name === pointName);
+    const effectiveDefaultDriverId = point?.destinationDefaults?.[reg.destination] || point?.defaultDriverId;
+    
+    if (effectiveDefaultDriverId) {
+      const d = drivers.find(drv => drv.id === effectiveDefaultDriverId);
+      if (d) {
+        autoDriverName = d.name;
+        autoDriverPhone = d.phone;
+        autoDriverId = d.id!;
+        if (d.assignedVehicleId) {
+          const v = vehicles.find(veh => veh.id === d.assignedVehicleId);
+          if (v) autoVehicle = `${v.type} (${v.plateNumber})`;
+        }
+        return { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId };
+      }
+    }
+
+    // 2. Check for Driver Route Specialist
+    const specialist = drivers.find(d => d.assignedDestination === reg.destination);
+    if (specialist) {
+      autoDriverName = specialist.name;
+      autoDriverPhone = specialist.phone;
+      autoDriverId = specialist.id!;
+      if (specialist.assignedVehicleId) {
+        const v = vehicles.find(veh => veh.id === specialist.assignedVehicleId);
+        if (v) autoVehicle = `${v.type} (${v.plateNumber})`;
+      }
+      return { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId };
+    }
+
+    return { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId };
+  };
+
   const handleVerify = async (id: string, pickupTime: string) => {
     if (!pickupTime) {
       showAlert('Missing Information', 'กรุณาระบุเวลารถออก (Please specify pickup time)');
@@ -830,48 +872,9 @@ export default function AdminDashboard() {
     }
     
     const reg = registrations.find(r => r.id === id);
-    let autoVehicle = reg?.vehicleAssigned || 'Pending Assignment';
-    let autoDriverName = reg?.driverName || 'No Driver';
-    let autoDriverPhone = reg?.driverPhone || '';
+    if (!reg) return;
 
-    // Auto-assign logic if not already assigned
-    if (reg && (autoVehicle === 'Pending Assignment' || autoDriverName === 'No Driver')) {
-      // 1. Check for Pickup Point Default Driver
-      const point = pickupPoints.find(p => p.name === reg.pickupPoint);
-      const effectiveDefaultDriverId = point?.destinationDefaults?.[reg.destination] || point?.defaultDriverId;
-      if (effectiveDefaultDriverId && autoDriverName === 'No Driver') {
-        const defaultDriver = drivers.find(d => d.id === effectiveDefaultDriverId);
-        if (defaultDriver) {
-          autoDriverName = defaultDriver.name;
-          autoDriverPhone = defaultDriver.phone;
-          
-          if (defaultDriver.assignedVehicleId && autoVehicle === 'Pending Assignment') {
-            const v = vehicles.find(veh => veh.id === defaultDriver.assignedVehicleId);
-            if (v) {
-              autoVehicle = `${v.type} (${v.plateNumber})`;
-            }
-          }
-        }
-      }
-
-      // 2. Check for Group Assignment (overrides point default if group is specifically assigned)
-      const groupKey = `${reg.pickupPoint}-${reg.destination}`;
-      const group = groups[groupKey];
-      
-      if (group) {
-        // If the group already has a vehicle/driver assigned, use it
-        if (group.vehicle !== 'Pending Assignment') autoVehicle = group.vehicle as any;
-        if (group.driver !== 'No Driver') {
-          autoDriverName = group.driver;
-          autoDriverPhone = group.driverPhone;
-        }
-        
-        // If still pending, suggest based on count
-        if (autoVehicle === 'Pending Assignment') {
-          autoVehicle = group.count <= 4 ? 'Sedan (4)' : group.count <= 11 ? 'Van (11)' : 'Bus (32)';
-        }
-      }
-    }
+    const { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId } = getAutoAssignmentForReg(reg);
 
     try {
       await updateDoc(firestoreDoc(db, 'registrations', id), { 
@@ -879,7 +882,8 @@ export default function AdminDashboard() {
         pickupTime: pickupTime,
         vehicleAssigned: autoVehicle as any,
         driverName: autoDriverName,
-        driverPhone: autoDriverPhone
+        driverPhone: autoDriverPhone,
+        driverId: autoDriverId
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
@@ -903,13 +907,38 @@ export default function AdminDashboard() {
   };
 
   const handlePickupPointUpdate = async (id: string, point: string) => {
+    const reg = registrations.find(r => r.id === id);
+    if (!reg) return;
+
+    // Determine auto-assignment based on new point
+    const { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId } = getAutoAssignmentForReg(reg, point);
+
     try {
       await updateDoc(firestoreDoc(db, 'registrations', id), { 
-        pickupPoint: point
+        pickupPoint: point,
+        vehicleAssigned: autoVehicle,
+        driverName: autoDriverName,
+        driverPhone: autoDriverPhone,
+        driverId: autoDriverId
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
     }
+  };
+
+  const handleDeleteRegistration = async (id: string) => {
+    askConfirmation(
+      'Delete Registration',
+      'คุณแน่ใจหรือไม่ว่าต้องการลบข้อมูลการเดินทางนี้? (Are you sure you want to delete this trip record?)',
+      async () => {
+        try {
+          await deleteDoc(firestoreDoc(db, 'registrations', id));
+          showAlert('Success', 'Trip record deleted.');
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `registrations/${id}`);
+        }
+      }
+    );
   };
 
   const handleStatusUpdate = async (id: string, status: string) => {
@@ -929,6 +958,20 @@ export default function AdminDashboard() {
   };
 
   const handleDriverSelect = async (id: string, driverId: string) => {
+    if (!driverId) {
+      try {
+        await updateDoc(firestoreDoc(db, 'registrations', id), { 
+          driverName: 'No Driver',
+          driverPhone: '',
+          driverId: null,
+          vehicleAssigned: 'Pending Assignment'
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+      }
+      return;
+    }
+
     const driver = drivers.find(d => d.id === driverId);
     if (!driver) return;
 
@@ -1297,6 +1340,34 @@ export default function AdminDashboard() {
     navigator.clipboard.writeText(link);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const tableRef = React.useRef<HTMLDivElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [startX, setStartX] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
+
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (!tableRef.current) return;
+    setIsDragging(true);
+    setStartX(e.pageX - tableRef.current.offsetLeft);
+    setScrollLeft(tableRef.current.scrollLeft);
+  };
+
+  const onMouseLeave = () => {
+    setIsDragging(false);
+  };
+
+  const onMouseUp = () => {
+    setIsDragging(false);
+  };
+
+  const onMouseMove = (e: React.MouseEvent) => {
+    if (!isDragging || !tableRef.current) return;
+    e.preventDefault();
+    const x = e.pageX - tableRef.current.offsetLeft;
+    const walk = (x - startX) * 1.5;
+    tableRef.current.scrollLeft = scrollLeft - walk;
   };
 
   if (loading) {
@@ -1827,8 +1898,18 @@ export default function AdminDashboard() {
             <ClipboardList className="w-6 h-6 text-indigo-500" /> Passenger List
           </h3>
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
+            <div 
+              ref={tableRef}
+              onMouseDown={onMouseDown}
+              onMouseLeave={onMouseLeave}
+              onMouseUp={onMouseUp}
+              onMouseMove={onMouseMove}
+              className={cn(
+                "overflow-x-auto selection:bg-indigo-100",
+                isDragging ? "cursor-grabbing" : "cursor-grab"
+              )}
+            >
+              <table className="w-full text-left min-w-[1000px]">
                 <thead>
                   <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider bg-gray-50">
                     <th className="px-6 py-4">Passenger / Route</th>

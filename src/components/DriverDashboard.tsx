@@ -42,8 +42,11 @@ function ChangeView({ center }: { center: [number, number] }) {
 export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
   const isSuperAdmin = auth.currentUser?.email?.toLowerCase() ? superAdmins.includes(auth.currentUser.email.toLowerCase()) : false;
-  const effectiveDriverId = profile.driverId || (isSuperAdmin ? auth.currentUser?.email?.toLowerCase() : null);
-  
+  const effectiveDriverId = profile.driverId || (isSuperAdmin ? auth.currentUser?.uid : null);
+  const driverEmails = [auth.currentUser?.email?.toLowerCase()].filter(Boolean) as string[];
+  const driverIds = [effectiveDriverId].filter(Boolean) as string[];
+  const allPossibleIds = Array.from(new Set([...driverIds, ...driverEmails]));
+
   const [tasks, setTasks] = useState<Registration[]>([]);
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
   const [destinations, setDestinations] = useState<DestinationBase[]>([]);
@@ -73,7 +76,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
     // if indexes aren't ready. We'll sort in memory.
     const q = query(
       collection(db, 'registrations'),
-      where('driverId', '==', effectiveDriverId)
+      where('driverId', 'in', allPossibleIds.length > 0 ? allPossibleIds : ['none'])
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
