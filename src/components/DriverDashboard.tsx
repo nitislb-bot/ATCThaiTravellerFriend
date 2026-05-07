@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { collection, query, where, onSnapshot, doc, updateDoc, setDoc, serverTimestamp, orderBy } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { Registration, DriverLocation, UserProfile, Driver, PickupPoint, DriverApplication, Vehicle, DestinationBase } from '../types';
-import { MapPin, Navigation, Calendar, List, Play, Square, Loader2, CheckCircle, Clock, Phone, User, Map as MapIcon, ChevronRight, Car, Users, FileText, Trash2, Mail, ShieldCheck, CreditCard, Award, Power, AlertCircle } from 'lucide-react';
+import { MapPin, Navigation, Calendar, List, Play, Square, Loader2, CheckCircle, Clock, Phone, User, Map as MapIcon, ChevronRight, Car, Users, FileText, Trash2, Mail, ShieldCheck, CreditCard, Award, Power, AlertCircle, Bell, Save, X, Edit2, Search, ChevronDown, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn, handleFirestoreError, OperationType } from '../lib/utils';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
@@ -42,12 +42,20 @@ function ChangeView({ center }: { center: [number, number] }) {
 export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
   const isSuperAdmin = auth.currentUser?.email?.toLowerCase() ? superAdmins.includes(auth.currentUser.email.toLowerCase()) : false;
-  const effectiveDriverId = profile.driverId || (isSuperAdmin ? auth.currentUser?.uid : null);
+  
+  const [selectedViewDriverId, setSelectedViewDriverId] = useState<string | null>(null);
+  const effectiveDriverId = selectedViewDriverId || profile.driverId || (isSuperAdmin ? auth.currentUser?.uid : null);
+  
   const driverEmails = [auth.currentUser?.email?.toLowerCase()].filter(Boolean) as string[];
   const driverIds = [effectiveDriverId].filter(Boolean) as string[];
   const allPossibleIds = Array.from(new Set([...driverIds, ...driverEmails]));
 
   const [tasks, setTasks] = useState<Registration[]>([]);
+  const lastTasksRef = useRef<Record<string, Registration>>({});
+  const [notifications, setNotifications] = useState<{id: string, message: string, taskName: string, time: Date}[]>([]);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editValues, setEditValues] = useState<Partial<Registration>>({});
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
   const [destinations, setDestinations] = useState<DestinationBase[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,6 +92,36 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
         id: doc.id,
         ...doc.data()
       })) as Registration[];
+
+      // Check for changes to notify driver
+      data.forEach(task => {
+        if (task.id && lastTasksRef.current[task.id]) {
+          const prev = lastTasksRef.current[task.id];
+          let changedFields = [];
+          if (prev.pickupPoint !== task.pickupPoint) changedFields.push('Pickup Point');
+          if (prev.destination !== task.destination) changedFields.push('Destination');
+          if (prev.pickupTime !== task.pickupTime) changedFields.push('Pickup Time');
+          if (prev.status !== task.status) changedFields.push('Status');
+
+          if (changedFields.length > 0) {
+            const msg = `Plan updated: ${changedFields.join(', ')}`;
+            setNotifications(prev => [{
+              id: Math.random().toString(),
+              message: msg,
+              taskName: task.fullName,
+              time: new Date()
+            }, ...prev].slice(0, 5));
+            
+            // Audio alert if it's not the initial load
+            try {
+              const audio = new Audio('https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3');
+              audio.play().catch(() => {});
+            } catch (e) {}
+          }
+        }
+        if (task.id) lastTasksRef.current[task.id] = task;
+      });
+
       setTasks(data);
       setLoading(false);
     }, (err) => {
@@ -333,8 +371,32 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
       
       const driver = allDrivers.find(d => d.id === driverId);
       if (driver?.email) {
-        // Find profile by uid if possible, but here we use driver.id which is likely the uid
         await updateDoc(doc(db, 'userProfiles', driverId), { assignedDestination: destName }).catch(() => {});
+      }
+
+      // Auto-assign existing pending tickets for this destination to this driver
+      // Actually, only if they don't have a driver yet
+      const { getDocs, query, collection, where, updateDoc: firestoreUpdateDoc } = await import('firebase/firestore');
+      const q = query(
+        collection(db, 'registrations'), 
+        where('destination', '==', destName),
+        where('status', '==', 'pending')
+      );
+      const snapshot = await getDocs(q);
+      const vehicle = vehicles.find(v => v.id === driver?.assignedVehicleId);
+      const vehicleStr = vehicle ? `${vehicle.type} (${vehicle.plateNumber})` : 'Pending Assignment';
+
+      for (const regDoc of snapshot.docs) {
+        const regData = regDoc.data() as Registration;
+        if (!regData.driverName) {
+          await firestoreUpdateDoc(regDoc.ref, {
+            driverId: driverId,
+            driverName: driver?.name || '',
+            driverPhone: driver?.phone || '',
+            vehicleAssigned: vehicleStr,
+            updatedAt: serverTimestamp()
+          });
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `drivers/${driverId}`);
@@ -345,9 +407,57 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
     try {
       await updateDoc(doc(db, 'drivers', driverId), { assignedVehicleId: vehicleId });
       await updateDoc(doc(db, 'userProfiles', driverId), { assignedVehicleId: vehicleId }).catch(() => {});
+
+      // Cascade update to all tickets assigned to this driver
+      const vehicle = vehicles.find(v => v.id === vehicleId);
+      if (!vehicle) return;
+
+      const vehicleStr = `${vehicle.type} (${vehicle.plateNumber})`;
+      
+      const { getDocs, query, collection, where, updateDoc: firestoreUpdateDoc } = await import('firebase/firestore');
+      const q = query(
+        collection(db, 'registrations'), 
+        where('driverId', '==', driverId)
+      );
+      const snapshot = await getDocs(q);
+      
+      const activeStatuses = ['pending', 'verified', 'acknowledged', 'assigned'];
+      
+      for (const regDoc of snapshot.docs) {
+        const regData = regDoc.data() as Registration;
+        if (activeStatuses.includes(regData.status)) {
+          await firestoreUpdateDoc(regDoc.ref, {
+            vehicleAssigned: vehicleStr,
+            updatedAt: serverTimestamp()
+          });
+        }
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `drivers/${driverId}`);
     }
+  };
+
+  const handleAdminUpdateTask = async (taskId: string) => {
+    if (!editingTaskId) return;
+    try {
+      await updateDoc(doc(db, 'registrations', taskId), {
+        ...editValues,
+        updatedAt: serverTimestamp()
+      });
+      setEditingTaskId(null);
+      setEditValues({});
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${taskId}`);
+    }
+  };
+
+  const startEdit = (task: Registration) => {
+    setEditingTaskId(task.id || null);
+    setEditValues({
+      pickupPoint: task.pickupPoint,
+      destination: task.destination,
+      pickupTime: task.pickupTime
+    });
   };
 
   if (loading) {
@@ -389,7 +499,54 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
           </div>
         </div>
         
-        <div className="flex gap-2">
+        <div className="flex gap-2 items-center">
+          {/* Notification Bell */}
+          <div className="relative mr-2">
+            <button
+              onClick={() => setShowNotifications(!showNotifications)}
+              className={cn(
+                "p-4 rounded-2xl transition-all border border-slate-100 relative",
+                notifications.length > 0 ? "bg-amber-50 text-amber-600 border-amber-100" : "bg-slate-50 text-slate-400"
+              )}
+            >
+              <Bell className={cn("w-5 h-5", notifications.length > 0 && "animate-bounce")} />
+              {notifications.length > 0 && (
+                <span className="absolute top-2 right-2 w-4 h-4 bg-red-500 text-white text-[10px] font-black rounded-full flex items-center justify-center border-2 border-white">
+                  {notifications.length}
+                </span>
+              )}
+            </button>
+
+            <AnimatePresence>
+              {showNotifications && (
+                <motion.div
+                  initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                  className="absolute right-0 mt-2 w-72 bg-white rounded-2xl shadow-2xl border border-slate-100 z-50 overflow-hidden"
+                >
+                  <div className="p-4 bg-slate-50 border-b border-slate-100 flex justify-between items-center">
+                    <span className="text-xs font-black uppercase tracking-widest text-slate-500">Notifications</span>
+                    <button onClick={() => setNotifications([])} className="text-[10px] font-bold text-blue-600 hover:underline">Clear all</button>
+                  </div>
+                  <div className="max-h-80 overflow-y-auto">
+                    {notifications.length === 0 ? (
+                      <div className="p-8 text-center text-slate-400 text-sm italic">No new alerts</div>
+                    ) : (
+                      notifications.map(n => (
+                        <div key={n.id} className="p-4 border-b border-slate-50 hover:bg-slate-50 transition-colors">
+                          <p className="text-[10px] font-black text-blue-600 uppercase mb-1">{n.taskName}</p>
+                          <p className="text-xs text-slate-700 font-medium">{n.message}</p>
+                          <p className="text-[9px] text-slate-400 mt-2">{format(n.time, 'HH:mm:ss')}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
           {driverRecord && (
             <button
               onClick={handleToggleStatus}
@@ -436,6 +593,32 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
           )}
         </div>
       </div>
+
+      {/* Admin Driver Selector */}
+      {isSuperAdmin && (
+        <div className="bg-amber-50 p-4 rounded-3xl border border-amber-100 flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-amber-200 rounded-xl flex items-center justify-center text-amber-700">
+              <Users className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[10px] font-black text-amber-700 uppercase tracking-widest">Admin Control</p>
+              <h4 className="text-sm font-bold text-amber-900">View as Driver</h4>
+            </div>
+          </div>
+          
+          <select
+            value={selectedViewDriverId || ''}
+            onChange={(e) => setSelectedViewDriverId(e.target.value || null)}
+            className="flex-1 max-w-xs bg-white border border-amber-200 rounded-xl px-4 py-2 text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-amber-500"
+          >
+            <option value="">My Own Dashboard</option>
+            {allDrivers.map(d => (
+              <option key={d.id} value={d.id}>{d.name} ({d.email || d.phone})</option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex bg-white p-1.5 rounded-2xl shadow-sm border border-slate-100 overflow-x-auto thin-scrollbar">
@@ -519,14 +702,24 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-1">
-                      <span className={cn(
-                        "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider",
-                        task.status === 'en_route' ? "bg-blue-100 text-blue-600" :
-                        task.status === 'completed' ? "bg-green-100 text-green-600" :
-                        "bg-slate-100 text-slate-500"
-                      )}>
-                        {task.status === 'en_route' ? (task.pickedUpAt ? 'On Board' : 'En Route') : task.status}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {isSuperAdmin && (
+                          <button 
+                            onClick={() => editingTaskId === task.id ? setEditingTaskId(null) : startEdit(task)}
+                            className="p-1.5 bg-slate-50 text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 transition-colors"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <span className={cn(
+                          "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider",
+                          task.status === 'en_route' ? "bg-blue-100 text-blue-600" :
+                          task.status === 'completed' ? "bg-green-100 text-green-600" :
+                          "bg-slate-100 text-slate-500"
+                        )}>
+                          {task.status === 'en_route' ? (task.pickedUpAt ? 'On Board' : 'En Route') : task.status}
+                        </span>
+                      </div>
                       {task.status === 'en_route' && (
                         <span className="text-[9px] font-bold text-blue-500 animate-pulse">
                           {task.pickedUpAt ? 'Heading to Destination' : 'Heading to Pickup'}
@@ -535,7 +728,61 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                     </div>
                   </div>
 
-                  {/* Trip Progress Bar */}
+                  {editingTaskId === task.id ? (
+                    <div className="mb-6 p-4 bg-indigo-50 rounded-2xl space-y-4 border border-indigo-100">
+                      <div className="flex items-center gap-2 mb-2">
+                        <Sparkles className="w-4 h-4 text-indigo-600" />
+                        <span className="text-xs font-black text-indigo-700 uppercase tracking-widest">Adjust Plan</span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-indigo-400 uppercase">Pickup Point</label>
+                          <select 
+                            value={editValues.pickupPoint}
+                            onChange={(e) => setEditValues({...editValues, pickupPoint: e.target.value})}
+                            className="w-full bg-white border border-indigo-200 rounded-xl px-3 py-2 text-sm font-bold text-slate-700"
+                          >
+                            {pickupPoints.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-indigo-400 uppercase">Destination</label>
+                          <select 
+                            value={editValues.destination}
+                            onChange={(e) => setEditValues({...editValues, destination: e.target.value})}
+                            className="w-full bg-white border border-indigo-200 rounded-xl px-3 py-2 text-sm font-bold text-slate-700"
+                          >
+                            {destinations.map(d => <option key={d.id} value={d.name}>{d.name}</option>)}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-indigo-400 uppercase">Pickup Time</label>
+                          <input 
+                            type="time" 
+                            value={editValues.pickupTime}
+                            onChange={(e) => setEditValues({...editValues, pickupTime: e.target.value})}
+                            className="w-full bg-white border border-indigo-200 rounded-xl px-3 py-2 text-sm font-bold text-slate-700"
+                          />
+                        </div>
+                        <div className="flex items-end gap-2">
+                          <button 
+                            onClick={() => handleAdminUpdateTask(task.id!)}
+                            className="flex-1 bg-indigo-600 text-white rounded-xl py-2 text-sm font-bold flex items-center justify-center gap-2"
+                          >
+                            <Save className="w-4 h-4" /> Save
+                          </button>
+                          <button 
+                            onClick={() => setEditingTaskId(null)}
+                            className="px-4 bg-white text-slate-400 border border-slate-200 rounded-xl py-2 text-sm font-bold hover:bg-slate-50"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Trip Progress Bar */}
                   <div className="mb-6 px-2">
                     <div className="relative flex justify-between items-center">
                       <div className="absolute left-0 top-1/2 -translate-y-1/2 w-full h-1 bg-slate-100 rounded-full z-0" />
@@ -640,8 +887,10 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                       )}
                     </div>
                   )}
-                </div>
-              ))
+                </>
+              )}
+            </div>
+          ))
             ) : (
               <div className="bg-white p-12 rounded-3xl border border-dashed border-slate-200 text-center space-y-3">
                 <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto text-slate-300">

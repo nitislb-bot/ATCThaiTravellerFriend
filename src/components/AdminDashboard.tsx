@@ -836,27 +836,27 @@ export default function AdminDashboard() {
     
     if (effectiveDefaultDriverId) {
       const d = drivers.find(drv => drv.id === effectiveDefaultDriverId);
-      if (d) {
+      if (d && d.status === 'active') { // Prefer active
         autoDriverName = d.name;
         autoDriverPhone = d.phone;
         autoDriverId = d.id!;
         if (d.assignedVehicleId) {
           const v = vehicles.find(veh => veh.id === d.assignedVehicleId);
-          if (v) autoVehicle = `${v.type} (${v.plateNumber})`;
+          if (v) autoVehicle = `${v.plateNumber} (${v.type})`;
         }
         return { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId };
       }
     }
 
     // 2. Check for Driver Route Specialist
-    const specialist = drivers.find(d => d.assignedDestination === reg.destination);
+    const specialist = drivers.find(d => d.assignedDestination === reg.destination && d.status === 'active');
     if (specialist) {
       autoDriverName = specialist.name;
       autoDriverPhone = specialist.phone;
       autoDriverId = specialist.id!;
       if (specialist.assignedVehicleId) {
         const v = vehicles.find(veh => veh.id === specialist.assignedVehicleId);
-        if (v) autoVehicle = `${v.type} (${v.plateNumber})`;
+        if (v) autoVehicle = `${v.plateNumber} (${v.type})`;
       }
       return { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId };
     }
@@ -1108,6 +1108,47 @@ export default function AdminDashboard() {
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, "registrations/bulk");
           showAlert("Error", "Failed to update daily driver.");
+        }
+      }
+    );
+  };
+
+  const handleAutoAssignAll = async () => {
+    const pendingRegs = filteredRegs.filter(r => !r.driverId && (r.status === 'pending' || r.status === 'verified'));
+    if (pendingRegs.length === 0) {
+      showAlert("No Pending Tickets", "There are no pending tickets today that need auto-assignment.");
+      return;
+    }
+
+    askConfirmation(
+      "Auto-Assign Fleet",
+      `Are you sure you want to automatically assign drivers and vehicles to ${pendingRegs.length} pending tickets based on Fleet Management settings?`,
+      async () => {
+        try {
+          const promises = pendingRegs.map(reg => {
+            const { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId } = getAutoAssignmentForReg(reg);
+            if (autoDriverId) {
+              return updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+                driverId: autoDriverId,
+                driverName: autoDriverName,
+                driverPhone: autoDriverPhone,
+                vehicleAssigned: autoVehicle as any,
+                updatedAt: serverTimestamp()
+              });
+            }
+            return null;
+          }).filter(Boolean);
+
+          if (promises.length === 0) {
+            showAlert("No Matches", "Could not find any fleet matches for current pending tickets.");
+            return;
+          }
+
+          await Promise.all(promises);
+          showAlert("Success", `Automatically assigned fleet to ${promises.length} tickets.`);
+        } catch (err) {
+          console.error(err);
+          handleFirestoreError(err, OperationType.UPDATE, "registrations/bulk");
         }
       }
     );
@@ -1563,6 +1604,15 @@ export default function AdminDashboard() {
                   className="min-w-[150px]"
                 />
               </div>
+
+              <button
+                onClick={handleAutoAssignAll}
+                className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-xl font-bold text-xs hover:bg-indigo-700 transition-all shadow-sm shadow-indigo-100"
+                title="Automatically assign drivers and vehicles to all pending requests based on Fleet Settings"
+              >
+                <Sparkles className="w-4 h-4" />
+                Auto-Assign Fleet
+              </button>
             </>
           )}
           <button 
@@ -1741,8 +1791,8 @@ export default function AdminDashboard() {
                                 workload={driverWorkload}
                               recommendedDriverId={
                                 (() => {
-                                  const p = pickupPoints.find(p => p.name === g.point);
-                                  return p?.destinationDefaults?.[g.destination] || p?.defaultDriverId;
+                                  const assignment = getAutoAssignmentForReg({ pickupPoint: g.point, destination: g.destination } as any);
+                                  return assignment.autoDriverId;
                                 })()
                               }
                             />
@@ -1911,8 +1961,8 @@ export default function AdminDashboard() {
                       targetDestination={group.destination}
                       recommendedDriverId={
                         (() => {
-                          const p = pickupPoints.find(p => p.name === group.point);
-                          return p?.destinationDefaults?.[group.destination] || p?.defaultDriverId;
+                          const assignment = getAutoAssignmentForReg({ pickupPoint: group.point, destination: group.destination } as any);
+                          return assignment.autoDriverId;
                         })()
                       }
                       placeholder="Quick Assign Driver"
@@ -2050,8 +2100,8 @@ export default function AdminDashboard() {
                               targetDestination={reg.destination}
                               recommendedDriverId={
                                 (() => {
-                                  const p = pickupPoints.find(p => p.name === reg.pickupPoint);
-                                  return p?.destinationDefaults?.[reg.destination] || p?.defaultDriverId;
+                                  const assignment = getAutoAssignmentForReg(reg);
+                                  return assignment.autoDriverId;
                                 })()
                               }
                             />

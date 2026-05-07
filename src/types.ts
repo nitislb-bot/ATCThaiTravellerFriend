@@ -1,5 +1,5 @@
-export type Destination = 'SLB HIB base' | 'SLB SIB base';
-export type VehicleType = 'Sedan (4)' | 'Van (11)' | 'Bus (32)' | 'Pending Assignment';
+export type Destination = string;
+export type VehicleType = string;
 export type RegistrationStatus = 'pending' | 'verified' | 'acknowledged' | 'assigned' | 'en_route' | 'completed' | 'cancelled' | 'rejected';
 
 export interface Registration {

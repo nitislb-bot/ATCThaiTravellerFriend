@@ -221,9 +221,17 @@ export default function RegistrationForm() {
       const point = pickupPoints.find(p => p.name === data.pickupPoint);
       let targetDriverId = point?.destinationDefaults?.[data.destination] || point?.defaultDriverId;
       
+      // Check if target is active
+      if (targetDriverId) {
+        const d = drivers.find(drv => drv.id === targetDriverId);
+        if (!d || d.status !== 'active') {
+          targetDriverId = null; // System fallback
+        }
+      }
+
       // Specialist fallback
       if (!targetDriverId) {
-        const specialist = drivers.find(d => d.assignedDestination === data.destination);
+        const specialist = drivers.find(d => d.assignedDestination === data.destination && d.status === 'active');
         if (specialist) {
           targetDriverId = specialist.id;
         }
@@ -238,7 +246,7 @@ export default function RegistrationForm() {
           
           if (drv.assignedVehicleId) {
             const v = vehicles.find(veh => veh.id === drv.assignedVehicleId);
-            if (v) vehicleAssigned = `${v.type} (${v.plateNumber})`;
+            if (v) vehicleAssigned = `${v.plateNumber} (${v.type})`;
           }
         }
       }
