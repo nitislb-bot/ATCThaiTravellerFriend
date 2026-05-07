@@ -24,6 +24,7 @@ export interface Registration {
   completedAt?: any;
   status: RegistrationStatus;
   createdAt: any;
+  priority?: number;
 }
 
 export interface UserProfile {
@@ -41,6 +42,20 @@ export interface UserProfile {
   deactivationReason?: string;
   isInvited?: boolean;
   phoneNumber?: string;
+  priority?: number;
+  position?: string;
+  lastActive?: any;
+}
+
+export interface SystemLog {
+  id?: string;
+  uid: string;
+  userEmail: string;
+  userName: string;
+  action: string;
+  path?: string;
+  details?: string;
+  timestamp: any;
 }
 
 export interface DriverApplication {

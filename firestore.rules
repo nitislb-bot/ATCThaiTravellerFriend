@@ -65,7 +65,10 @@ service cloud.firestore {
              data.email is string &&
              data.role in validRoles &&
              (!('driverId' in data) || data.driverId is string) &&
-             (!('approvalStatus' in data) || data.approvalStatus in validStatuses);
+             (!('approvalStatus' in data) || data.approvalStatus in validStatuses) &&
+             (!('priority' in data) || data.priority is number) &&
+             (!('position' in data) || data.position is string) &&
+             (!('lastActive' in data) || data.lastActive is timestamp);
     }
 
     function isValidDriverApplication(data) {
@@ -136,6 +139,7 @@ service cloud.firestore {
                     (isAuthenticated() && request.auth.uid == uid && 
                      isValidUserProfile(request.resource.data) &&
                      (request.resource.data.role == 'driver' || request.resource.data.role == resource.data.role));
+      allow delete: if isAdmin();
     }
 
     match /driverLocations/{driverId} {
@@ -178,6 +182,12 @@ service cloud.firestore {
     match /invitedDrivers/{email} {
       allow read: if isAuthenticated() && (isAdmin() || request.auth.token.email.toLower() == email.toLower());
       allow write: if isAdmin();
+    }
+
+    match /systemLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAuthenticated();
+      allow update, delete: if false;
     }
   }
 }

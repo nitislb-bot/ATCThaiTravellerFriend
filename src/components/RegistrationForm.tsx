@@ -4,8 +4,8 @@ import { collection, addDoc, serverTimestamp, query, where, onSnapshot, updateDo
 import { db, auth } from '../firebase';
 import { MapPin, Phone, User, CheckCircle2, Loader2, Calendar, Ticket, Clock, AlertCircle, CheckCircle, Map as MapIcon, Share2, Users } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { cn, handleFirestoreError, OperationType } from '../lib/utils';
-import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication } from '../types';
+import { cn, handleFirestoreError, OperationType, logAction } from '../lib/utils';
+import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication, UserProfile } from '../types';
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { format } from 'date-fns';
 import { th } from 'date-fns/locale';
@@ -82,6 +82,7 @@ export default function RegistrationForm() {
   const [driverLocations, setDriverLocations] = useState<DriverLocation[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
 
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [modal, setModal] = useState<{
@@ -106,6 +107,19 @@ export default function RegistrationForm() {
     });
     return () => unsubscribeAuth();
   }, []);
+
+  useEffect(() => {
+    if (!currentUser?.uid) {
+      setUserProfile(null);
+      return;
+    }
+    const unsubProfile = onSnapshot(doc(db, 'userProfiles', currentUser.uid), (docSnap) => {
+      if (docSnap.exists()) {
+        setUserProfile(docSnap.data() as UserProfile);
+      }
+    });
+    return () => unsubProfile();
+  }, [currentUser]);
 
   useEffect(() => {
     // Fetch Pickup Points (Public)
@@ -261,8 +275,11 @@ export default function RegistrationForm() {
         driverId,
         driverName,
         driverPhone,
+        priority: userProfile?.priority || 0,
         createdAt: serverTimestamp()
       });
+      
+      logAction(isLate ? 'Late Ticket Attempt' : 'New Ticket Registration', 'registrations', `${data.fullName} to ${data.destination} on ${data.travelDate}`, data.fullName);
       
       if (isLate) {
         showAlert('Late Booking', 'คำขอของคุณถูกปฏิเสธโดยอัตโนมัติเนื่องจากจองล่วงหน้าน้อยกว่า 24 ชม. (Your request was automatically rejected due to late booking < 24h)', 'danger');
@@ -283,6 +300,7 @@ export default function RegistrationForm() {
       await updateDoc(doc(db, 'registrations', ticketId), {
         status: 'acknowledged'
       });
+      logAction('Acknowledge Ticket', `registrations/${ticketId}`, 'Passenger acknowledged travel plan');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `registrations/${ticketId}`);
     }

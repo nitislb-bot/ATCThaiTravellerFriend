@@ -8,7 +8,7 @@ import Documentation from './components/Documentation';
 import NotificationManager from './components/NotificationManager';
 import { ClipboardList, ShieldCheck, BookOpen, LogIn, Loader2, MapPin, Navigation, User as UserIcon, ArrowRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { cn } from './lib/utils';
+import { cn, logAction } from './lib/utils';
 import Modal from './components/Modal';
 import { UserProfile } from './types';
 import { doc, getDoc, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
@@ -174,8 +174,13 @@ export default function App() {
             }
 
             if (needsUpdate) {
-              await setDoc(profileRef, updatedFields, { merge: true });
+              await setDoc(profileRef, { ...updatedFields, lastActive: serverTimestamp() }, { merge: true });
             } else {
+              // Update lastActive heartbeat
+              const lastActiveVal = data.lastActive?.toDate?.()?.getTime() || 0;
+              if (Date.now() - lastActiveVal > 15 * 60 * 1000) {
+                setDoc(profileRef, { lastActive: serverTimestamp() }, { merge: true }).catch(() => {});
+              }
               setUserProfile(data);
               setIsAuthLoading(false);
             }
@@ -237,7 +242,8 @@ export default function App() {
     setIsLoggingIn(true);
     const provider = new GoogleAuthProvider();
     try {
-      await signInWithPopup(auth, provider);
+      const result = await signInWithPopup(auth, provider);
+      logAction('Login', 'auth', `User ${result.user.email} signed in successfully`, result.user.displayName || undefined);
     } catch (error: any) {
       console.error('Detailed Login Error:', error);
       const errorCode = error.code || 'unknown';

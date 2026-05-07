@@ -1,9 +1,29 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { auth } from '../firebase';
+import { db, auth } from '../firebase';
+import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
+}
+
+export async function logAction(action: string, path?: string, details?: string, userName?: string) {
+  try {
+    const user = auth.currentUser;
+    if (!user) return;
+
+    await addDoc(collection(db, 'systemLogs'), {
+      uid: user.uid,
+      userEmail: user.email || 'unknown',
+      userName: userName || user.displayName || 'Unnamed User',
+      action,
+      path: path || null,
+      details: details || null,
+      timestamp: serverTimestamp()
+    });
+  } catch (err) {
+    console.error('Logging failed:', err);
+  }
 }
 
 export enum OperationType {

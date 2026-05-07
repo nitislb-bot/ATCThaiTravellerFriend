@@ -38,9 +38,27 @@
         "name": { "type": "string" },
         "role": { "type": "string", "enum": ["admin", "user", "driver"] },
         "driverId": { "type": "string" },
-        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] }
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "priority": { "type": "number" },
+        "position": { "type": "string" },
+        "lastActive": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "role"]
+    },
+    "SystemLog": {
+      "title": "System Audit Log",
+      "description": "Log of user actions and system events",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userName": { "type": "string" },
+        "action": { "type": "string" },
+        "path": { "type": "string" },
+        "details": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userEmail", "action", "timestamp"]
     },
     "DriverApplication": {
       "title": "Driver Application",
@@ -152,6 +170,10 @@
     "/driverApplications/{appId}": {
       "schema": "DriverApplication",
       "description": "Driver and vehicle registration applications"
+    },
+    "/systemLogs/{logId}": {
+      "schema": "SystemLog",
+      "description": "System-wide activity and audit logs"
     }
   }
 }

@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where } from 'firebase/firestore';
+import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where, limit } from 'firebase/firestore';
 import { db, auth } from '../firebase';
-import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication } from '../types';
+import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication, UserProfile, SystemLog } from '../types';
 import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search, ChevronDown, Sparkles } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { signOut, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { cn, handleFirestoreError, OperationType } from '../lib/utils';
+import { cn, handleFirestoreError, OperationType, logAction } from '../lib/utils';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { addDoc, setDoc } from 'firebase/firestore';
@@ -221,7 +221,7 @@ export default function AdminDashboard() {
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [showAllDates, setShowAllDates] = useState(false);
   const [showMap, setShowMap] = useState(true);
-  const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings' | 'assignments'>('daily');
+  const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings' | 'assignments' | 'users' | 'logs'>('daily');
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(auth.currentUser);
   const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
   const isSuperAdmin = currentUser?.email?.toLowerCase() ? superAdmins.includes(currentUser.email.toLowerCase()) : false;
@@ -230,6 +230,8 @@ export default function AdminDashboard() {
   const [mapCenter, setMapCenter] = useState<[number, number]>([7.0089, 100.4747]);
   const [mapZoom, setMapZoom] = useState(13);
   const [viewingApp, setViewingApp] = useState<DriverApplication | null>(null);
+  const [userProfiles, setUserProfiles] = useState<UserProfile[]>([]);
+  const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
   const [localTimes, setLocalTimes] = useState<Record<string, string>>({});
   const [showAddPointForm, setShowAddPointForm] = useState(false);
   const [newPoint, setNewPoint] = useState({ name: '', lat: '', lng: '', defaultDriverId: '' });
@@ -327,7 +329,19 @@ export default function AdminDashboard() {
 
   // Memoized Grouping logic for Admin
   const filteredRegs = React.useMemo(() => 
-    registrations.filter(r => showAllDates || r.travelDate.startsWith(selectedDate)),
+    registrations
+      .filter(r => showAllDates || r.travelDate.startsWith(selectedDate))
+      .sort((a, b) => {
+        // First sort by priority descending
+        const pA = a.priority || 0;
+        const pB = b.priority || 0;
+        if (pA !== pB) return pB - pA;
+        
+        // Then by createdAt ascending (who booked first)
+        const tA = a.createdAt?.toMillis() || 0;
+        const tB = b.createdAt?.toMillis() || 0;
+        return tA - tB;
+      }),
     [registrations, showAllDates, selectedDate]
   );
 
@@ -531,6 +545,35 @@ export default function AdminDashboard() {
       unsubApps();
     };
   }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser || activeTab !== 'users') return;
+    const qProfiles = query(collection(db, 'userProfiles'));
+    const unsubProfiles = onSnapshot(qProfiles, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        ...doc.data()
+      })) as UserProfile[];
+      setUserProfiles(data);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'userProfiles');
+    });
+    return () => unsubProfiles();
+  }, [currentUser, activeTab]);
+
+  useEffect(() => {
+    if (!currentUser || activeTab !== 'logs') return;
+    const qLogs = query(collection(db, 'systemLogs'), orderBy('timestamp', 'desc'), limit(200));
+    const unsubLogs = onSnapshot(qLogs, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as SystemLog[];
+      setSystemLogs(data);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'systemLogs');
+    });
+    return () => unsubLogs();
+  }, [currentUser, activeTab]);
 
   const handleAddPickupPoint = async (lat: number, lng: number) => {
     setPromptModal({
@@ -1104,6 +1147,7 @@ export default function AdminDashboard() {
             })
           );
           await Promise.all(promises);
+          logAction('Assign Daily Driver', `registrations/${selectedDate}`, `Assigned ${driver.name} to all ${promises.length} tickets`);
           showAlert("Success", `Assigned ${driver.name} to all registrations for ${selectedDate}.`);
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, "registrations/bulk");
@@ -1145,6 +1189,7 @@ export default function AdminDashboard() {
           }
 
           await Promise.all(promises);
+          logAction('Auto-Assign Fleet', `registrations/${selectedDate}`, `Automatically matched ${promises.length} tickets using Fleet Settings`);
           showAlert("Success", `Automatically assigned fleet to ${promises.length} tickets.`);
         } catch (err) {
           console.error(err);
@@ -1192,6 +1237,7 @@ export default function AdminDashboard() {
         capacity: app.vehicleCapacity
       });
 
+      logAction('Approve Driver Application', `driverApplications/${app.id}`, `Approved ${app.driverName} (${app.email})`);
       showAlert("Success", `Approved ${app.driverName} as a driver and registered vehicle ${app.vehiclePlate}.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `driverApplications/${app.id}`);
@@ -1239,6 +1285,7 @@ export default function AdminDashboard() {
         invitedAt: serverTimestamp()
       });
 
+      logAction('Add Driver', `drivers/${cleanEmail}`, `Manually added driver ${newDriver.name}`);
       showAlert('Driver Added', `Success! ${newDriver.name} can now log in using ${cleanEmail}`);
       setShowAddDriverForm(false);
       setNewDriver({ name: '', phone: '', email: '' });
@@ -1254,6 +1301,7 @@ export default function AdminDashboard() {
       async () => {
         try {
           await deleteDoc(firestoreDoc(db, 'drivers', id));
+          logAction('Delete Driver', `drivers/${id}`, `Removed driver assignment record`);
         } catch (err) {
           handleFirestoreError(err, OperationType.DELETE, `drivers/${id}`);
         }
@@ -1274,6 +1322,7 @@ export default function AdminDashboard() {
         type: newVehicle.type, 
         capacity 
       });
+      logAction('Add Vehicle', 'vehicles', `Registered new vehicle: ${newVehicle.plateNumber}`);
       setShowAddVehicleForm(false);
       setNewVehicle({ plateNumber: '', type: '', capacity: '' });
     } catch (err) {
@@ -1288,6 +1337,7 @@ export default function AdminDashboard() {
       async () => {
         try {
           await deleteDoc(firestoreDoc(db, 'vehicles', id));
+          logAction('Delete Vehicle', `vehicles/${id}`, `Removed vehicle record`);
         } catch (err) {
           handleFirestoreError(err, OperationType.DELETE, `vehicles/${id}`);
         }
@@ -1357,7 +1407,28 @@ export default function AdminDashboard() {
     );
   };
 
+  const handleUpdateUserProfile = async (uid: string, data: Partial<UserProfile>) => {
+    try {
+      await updateDoc(firestoreDoc(db, 'userProfiles', uid), {
+        ...data,
+        lastUpdatedBy: currentUser?.email
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `userProfiles/${uid}`);
+    }
+  };
+
+  const handleDeleteUser = async (uid: string) => {
+    try {
+      await deleteDoc(firestoreDoc(db, 'userProfiles', uid));
+      logAction('Delete User Profile', `userProfiles/${uid}`, `Removed user profile permanently`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `userProfiles/${uid}`);
+    }
+  };
+
   const handleLogout = () => {
+    logAction('Admin Logout', 'auth', `Admin ${currentUser?.email} logged out`);
     signOut(auth);
   };
 
@@ -1548,6 +1619,24 @@ export default function AdminDashboard() {
               )}
             >
               <Truck className="w-4 h-4" /> Vehicles
+            </button>
+            <button 
+              onClick={() => setActiveTab('users')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'users' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <ShieldCheck className="w-4 h-4" /> Users
+            </button>
+            <button 
+              onClick={() => setActiveTab('logs')}
+              className={cn(
+                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                activeTab === 'logs' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
+              )}
+            >
+              <FileText className="w-4 h-4" /> Logs
             </button>
             <button 
               onClick={() => setActiveTab('settings')}
@@ -2904,6 +2993,149 @@ export default function AdminDashboard() {
                   {vehicles.length === 0 && (
                     <tr>
                       <td colSpan={3} className="px-6 py-10 text-center text-gray-400 italic">No vehicles registered</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      ) : activeTab === 'users' ? (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-6"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <ShieldCheck className="w-6 h-6 text-indigo-500" /> User Management
+            </h3>
+          </div>
+
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase">
+                  <tr>
+                    <th className="px-6 py-4">User</th>
+                    <th className="px-6 py-4">Role/Position</th>
+                    <th className="px-6 py-4">Priority</th>
+                    <th className="px-6 py-4">Last Activity</th>
+                    <th className="px-6 py-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {userProfiles.map(profile => (
+                    <tr key={profile.uid} className="hover:bg-gray-50/50 transition-colors">
+                      <td className="px-6 py-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-8 h-8 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600 font-bold text-xs uppercase">
+                            {profile.name?.[0] || profile.email[0]}
+                          </div>
+                          <div>
+                            <p className="font-bold text-gray-900 text-sm">{profile.name || 'Unnamed'}</p>
+                            <p className="text-[10px] text-gray-500">{profile.email}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="space-y-2">
+                          <select
+                            value={profile.role}
+                            onChange={(e) => handleUpdateUserProfile(profile.uid, { role: e.target.value as any })}
+                            className="bg-gray-50 border border-gray-200 rounded px-2 py-1 text-[10px] font-bold focus:ring-1 focus:ring-indigo-500 outline-none block w-full"
+                          >
+                            <option value="user">Passenger</option>
+                            <option value="driver">Driver</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                          <input
+                            type="text"
+                            placeholder="Position (e.g. Manager)"
+                            value={profile.position || ''}
+                            onChange={(e) => handleUpdateUserProfile(profile.uid, { position: e.target.value })}
+                            onBlur={(e) => logAction('Update User Position', `userProfiles/${profile.uid}`, e.target.value, profile.name)}
+                            className="bg-gray-50 border border-gray-200 rounded px-2 py-1 text-[10px] font-bold focus:ring-1 focus:ring-indigo-500 outline-none block w-full"
+                          />
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <input
+                          type="number"
+                          placeholder="0"
+                          value={profile.priority || 0}
+                          onChange={(e) => handleUpdateUserProfile(profile.uid, { priority: parseInt(e.target.value) || 0 })}
+                          className="w-16 bg-gray-50 border border-gray-200 rounded px-2 py-1 text-[10px] font-bold focus:ring-1 focus:ring-indigo-500 outline-none"
+                        />
+                      </td>
+                      <td className="px-6 py-4 text-xs text-gray-500">
+                        {profile.lastActive ? format(profile.lastActive.toDate(), 'dd MMM HH:mm', { locale: th }) : 'Never'}
+                      </td>
+                      <td className="px-6 py-4 text-right">
+                        <button 
+                          onClick={() => askConfirmation('Deactivate User', `Are you sure you want to remove ${profile.email}?`, () => handleDeleteUser(profile.uid))}
+                          className="p-2 text-gray-300 hover:text-red-500 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      ) : activeTab === 'logs' ? (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-6"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <FileText className="w-6 h-6 text-indigo-500" /> System Logs
+            </h3>
+            <span className="text-xs text-gray-500 italic">Showing last 200 actions</span>
+          </div>
+
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase">
+                  <tr>
+                    <th className="px-6 py-4">Timestamp</th>
+                    <th className="px-6 py-4">User</th>
+                    <th className="px-6 py-4">Action</th>
+                    <th className="px-6 py-4">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {systemLogs.map(log => (
+                    <tr key={log.id} className="hover:bg-gray-50/50 transition-colors">
+                      <td className="px-6 py-4 text-xs font-mono text-gray-500">
+                        {log.timestamp ? format(log.timestamp.toDate(), 'dd/MM HH:mm:ss') : 'Just now'}
+                      </td>
+                      <td className="px-6 py-4">
+                        <p className="text-xs font-bold text-gray-900">{log.userName}</p>
+                        <p className="text-[9px] text-gray-500">{log.userEmail}</p>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-700">
+                          {log.action}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <p className="text-[10px] text-gray-600 line-clamp-1" title={log.details || ''}>
+                          {log.path && <span className="font-mono text-gray-400 mr-2">[{log.path}]</span>}
+                          {log.details || '-'}
+                        </p>
+                      </td>
+                    </tr>
+                  ))}
+                  {systemLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-6 py-10 text-center text-gray-400 italic">No logs available</td>
                     </tr>
                   )}
                 </tbody>

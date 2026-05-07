@@ -4,7 +4,7 @@ import { db, auth } from '../firebase';
 import { Registration, DriverLocation, UserProfile, Driver, PickupPoint, DriverApplication, Vehicle, DestinationBase } from '../types';
 import { MapPin, Navigation, Calendar, List, Play, Square, Loader2, CheckCircle, Clock, Phone, User, Map as MapIcon, ChevronRight, Car, Users, FileText, Trash2, Mail, ShieldCheck, CreditCard, Award, Power, AlertCircle, Bell, Save, X, Edit2, Search, ChevronDown, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { cn, handleFirestoreError, OperationType } from '../lib/utils';
+import { cn, handleFirestoreError, OperationType, logAction } from '../lib/utils';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { format, isToday, isTomorrow, parseISO } from 'date-fns';
@@ -269,6 +269,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
 
   const handleStartTrip = () => {
     setIsTripActive(true);
+    logAction('Start Trip', 'fleet', `Driver ${profile.name} started a trip for ${todayTasks.length} passengers`);
     // Update all today's assigned tasks to 'en_route'
     todayTasks.forEach(task => {
       if (task.id) {
@@ -280,6 +281,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
 
   const handleEndTrip = () => {
     setIsTripActive(false);
+    logAction('End Trip', 'fleet', `Driver ${profile.name} ended their active trip`);
     // Optionally update tasks to 'completed' if they were en_route
     const activeTasks = tasks.filter(t => t.status === 'en_route');
     activeTasks.forEach(task => {
@@ -356,6 +358,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
         deactivationReason: reason,
         updatedAt: serverTimestamp()
       });
+      logAction(status === 'active' ? 'Duty Start' : 'Duty Stop', 'drivers', `Driver ${profile.name} status: ${status}. Reason: ${reason || 'None'}`);
       setShowStatusModal(false);
       setStatusReason('');
     } catch (err) {
