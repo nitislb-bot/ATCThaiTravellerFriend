@@ -1,5 +1,5 @@
 import React, { useState, useEffect, Component, ReactNode } from 'react';
-import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, User, getAuth } from 'firebase/auth';
+import { onIdTokenChanged, signInWithPopup, GoogleAuthProvider, User, getAuth } from 'firebase/auth';
 import { auth } from './firebase';
 import RegistrationForm from './components/RegistrationForm';
 import AdminDashboard from './components/AdminDashboard';
@@ -104,7 +104,7 @@ export default function App() {
     const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
     const autoDriverEmails = ["woraphat528@gmail.com", "pumin_fill@hotmail.com"];
 
-    const unsubscribeAuth = onAuthStateChanged(auth, async (currentUser) => {
+    const unsubscribeAuth = onIdTokenChanged(auth, async (currentUser) => {
       setUser(currentUser);
       
       // Cleanup previous profile subscription if any
@@ -128,8 +128,13 @@ export default function App() {
             isInvited = true;
             inviteData = inviteDoc.data();
           }
-        } catch (err) {
+        } catch (err: any) {
           console.warn("Invitation check failed:", err);
+          if (err.message?.includes('Insufficient Permissions')) {
+             // Likely session expired or token invalid
+             auth.signOut();
+             return;
+          }
         }
         
         // Use onSnapshot for real-time profile updates
