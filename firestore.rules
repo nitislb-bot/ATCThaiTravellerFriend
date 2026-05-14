@@ -38,6 +38,7 @@ service cloud.firestore {
       return isAuthenticated() && (
         request.auth.token.email.lower() == "nitislb@gmail.com" ||
         request.auth.token.email.lower() == "sirimonsuwanno@gmail.com" ||
+        request.auth.token.email.lower() == "natnicha.b43@gmail.com" ||
         (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) && getProfile().role == 'admin')
       );
     }
@@ -134,7 +135,11 @@ service cloud.firestore {
                     isValidUserProfile(request.resource.data) &&
                     (request.resource.data.role == 'user' || 
                      (request.resource.data.role == 'admin' && isAdmin()) ||
-                     (request.resource.data.role == 'driver' && exists(/databases/$(database)/documents/invitedDrivers/$(request.auth.token.email.lower()))));
+                     (request.resource.data.role == 'driver' && (
+                       exists(/databases/$(database)/documents/invitedDrivers/$(request.auth.token.email.lower())) ||
+                       request.auth.token.email.lower() == "woraphat528@gmail.com" ||
+                       request.auth.token.email.lower() == "pumin_fill@hotmail.com"
+                     )));
       allow update: if isAdmin() || 
                     (isAuthenticated() && request.auth.uid == uid && 
                      isValidUserProfile(request.resource.data) &&
@@ -180,7 +185,7 @@ service cloud.firestore {
     }
 
     match /invitedDrivers/{email} {
-      allow read: if isAuthenticated() && (isAdmin() || request.auth.token.email.toLower() == email.toLower());
+      allow read: if isAuthenticated() && (isAdmin() || request.auth.token.email.lower() == email.lower());
       allow write: if isAdmin();
     }
 

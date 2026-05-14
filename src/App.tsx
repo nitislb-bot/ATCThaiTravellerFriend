@@ -6,7 +6,7 @@ import AdminDashboard from './components/AdminDashboard';
 import DriverDashboard from './components/DriverDashboard';
 import Documentation from './components/Documentation';
 import NotificationManager from './components/NotificationManager';
-import { ClipboardList, ShieldCheck, BookOpen, LogIn, Loader2, MapPin, Navigation, User as UserIcon, ArrowRight } from 'lucide-react';
+import { ClipboardList, ShieldCheck, BookOpen, LogIn, Loader2, MapPin, Navigation, User as UserIcon, ArrowRight, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn, logAction } from './lib/utils';
 import Modal from './components/Modal';
@@ -27,23 +27,81 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
     this.state = { hasError: false, error: null };
+    this.handleError = this.handleError.bind(this);
+    this.handlePromiseRejection = this.handlePromiseRejection.bind(this);
   }
 
   static getDerivedStateFromError(error: any) {
     return { hasError: true, error };
   }
 
+  handleError(event: ErrorEvent) {
+    event.preventDefault();
+    this.setState({ hasError: true, error: event.error || new Error(event.message) });
+  }
+
+  handlePromiseRejection(event: PromiseRejectionEvent) {
+    event.preventDefault();
+    this.setState({ hasError: true, error: event.reason });
+  }
+
+  componentDidMount() {
+    window.addEventListener('error', this.handleError);
+    window.addEventListener('unhandledrejection', this.handlePromiseRejection);
+  }
+
+  componentWillUnmount() {
+    window.removeEventListener('error', this.handleError);
+    window.removeEventListener('unhandledrejection', this.handlePromiseRejection);
+  }
+
   render() {
     if (this.state.hasError) {
       let errorMessage = "เกิดข้อผิดพลาดบางอย่าง กรุณาลองใหม่อีกครั้ง";
+      let isQuota = false;
       try {
-        const errorMsg = this.state.error?.message || "";
-        const parsed = JSON.parse(errorMsg);
-        if (parsed.error && parsed.error.includes('Missing or insufficient permissions')) {
-          errorMessage = "คุณไม่มีสิทธิ์เข้าถึงข้อมูลส่วนนี้ (Permission Denied)";
+        const errorMsg = this.state.error?.message || String(this.state.error) || "";
+        if (errorMsg.includes('Quota exceeded') || errorMsg.includes('resource-exhausted')) {
+          isQuota = true;
+        } else {
+          const parsed = JSON.parse(errorMsg);
+          if (parsed.error && parsed.error.includes('Missing or insufficient permissions')) {
+            errorMessage = "คุณไม่มีสิทธิ์เข้าถึงข้อมูลส่วนนี้ (Permission Denied)";
+          } else if (parsed.error && (parsed.error.includes('Quota exceeded') || parsed.error.includes('resource-exhausted'))) {
+             isQuota = true;
+          }
         }
       } catch (e) {
         // Not a JSON error
+        const errorMsg = this.state.error?.message || String(this.state.error) || "";
+        if (errorMsg.includes('Quota exceeded') || errorMsg.includes('resource-exhausted')) {
+          isQuota = true;
+        }
+      }
+
+      if (isQuota) {
+        return (
+          <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50">
+            <div className="max-w-md w-full bg-white p-8 rounded-3xl shadow-2xl text-center space-y-4 border border-red-100">
+              <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto text-red-600">
+                <AlertCircle className="w-8 h-8" />
+              </div>
+              <h2 className="text-xl font-bold text-slate-900">Quota Exceeded</h2>
+              <p className="text-slate-500 text-sm">
+                การใช้งานฐานข้อมูลเกินขีดจำกัดที่กำหนดไว้สำหรับวันนี้ (Quota Exceeded) กรุณากลับมาใช้งานใหม่อีกครั้งในวันพรุ่งนี้
+              </p>
+              <p className="text-slate-400 text-xs">
+                Daily read/write quotas have been reached. Limits are reset at midnight Pacific Time.
+              </p>
+              <button 
+                onClick={() => window.location.reload()}
+                className="w-full py-3 mt-4 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all"
+              >
+                โหลดหน้าใหม่
+              </button>
+            </div>
+          </div>
+        );
       }
 
       return (
@@ -75,6 +133,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
   const [modal, setModal] = useState<{
     isOpen: boolean;
     title: string;
@@ -101,7 +160,7 @@ export default function App() {
 
   useEffect(() => {
     let unsubscribeProfile: (() => void) | null = null;
-    const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+    const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com"];
     const autoDriverEmails = ["woraphat528@gmail.com", "pumin_fill@hotmail.com"];
 
     const unsubscribeAuth = onIdTokenChanged(auth, async (currentUser) => {
@@ -130,10 +189,10 @@ export default function App() {
           }
         } catch (err: any) {
           console.warn("Invitation check failed:", err);
-          if (err.message?.includes('Insufficient Permissions')) {
-             // Likely session expired or token invalid
-             auth.signOut();
-             return;
+          if (err.message?.toLowerCase().includes('insufficient permissions')) {
+             // Auth token might be stale, but don't sign out automatically.
+             // Allow profile snapshot to handle the actual user role.
+             console.warn("Permission denied checking invitation - continuing login flow.");
           }
         }
         
@@ -204,9 +263,12 @@ export default function App() {
             };
             await setDoc(profileRef, newProfile);
           }
-        }, (err) => {
+        }, (err: any) => {
           console.error("Profile error:", err);
           setIsAuthLoading(false);
+          if (err?.message?.includes('Quota exceeded') || String(err).includes('resource-exhausted')) {
+            window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { error: String(err) } }));
+          }
         });
       } else {
         setUserProfile(null);
@@ -240,6 +302,15 @@ export default function App() {
       }
     };
     checkConnection();
+    
+    const handleQuotaExceeded = () => {
+      setIsQuotaExceeded(true);
+    };
+    window.addEventListener('firestore-quota-exceeded', handleQuotaExceeded);
+    
+    return () => {
+      window.removeEventListener('firestore-quota-exceeded', handleQuotaExceeded);
+    }
   }, []);
 
   const handleSignIn = async () => {
@@ -291,7 +362,7 @@ export default function App() {
     { id: 'docs', label: 'คู่มือ AppSheet', icon: BookOpen },
   ];
 
-  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com"];
   const isSuperAdmin = user?.email?.toLowerCase() ? superAdmins.includes(user.email.toLowerCase()) : false;
   const isAdmin = userProfile?.role === 'admin' || isSuperAdmin;
   const isDriver = (userProfile?.role === 'driver' && userProfile?.approvalStatus === 'approved') || isSuperAdmin;
@@ -325,6 +396,25 @@ export default function App() {
       showAlert("Error", "Failed to register as driver.", "danger");
     }
   };
+
+  if (isQuotaExceeded) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50">
+        <div className="max-w-md w-full bg-white p-8 rounded-3xl shadow-2xl text-center space-y-4 border border-red-100">
+          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto text-red-600">
+            <AlertCircle className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-900">Quota Exceeded</h2>
+          <p className="text-slate-500 text-sm">
+            การใช้งานฐานข้อมูลเกินขีดจำกัดที่กำหนดไว้สำหรับวันนี้ (Quota Exceeded) กรุณากลับมาใช้งานใหม่อีกครั้งในวันพรุ่งนี้
+          </p>
+          <p className="text-slate-400 text-xs">
+            Daily read/write quotas have been reached. Limits are reset at midnight Pacific Time.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <ErrorBoundary>

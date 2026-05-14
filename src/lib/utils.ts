@@ -80,5 +80,12 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     path
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
+  
+  if (errorMessage.includes('Quota exceeded') || errorMessage.includes('resource-exhausted')) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: errInfo }));
+    }
+  }
+  
   throw new Error(JSON.stringify(errInfo));
 }

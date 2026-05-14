@@ -223,7 +223,7 @@ export default function AdminDashboard() {
   const [showMap, setShowMap] = useState(true);
   const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings' | 'assignments' | 'users' | 'logs'>('daily');
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(auth.currentUser);
-  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com"];
+  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com"];
   const isSuperAdmin = currentUser?.email?.toLowerCase() ? superAdmins.includes(currentUser.email.toLowerCase()) : false;
   const [isEditingPoints, setIsEditingPoints] = useState(false);
   const [isEditingDestinations, setIsEditingDestinations] = useState(false);
