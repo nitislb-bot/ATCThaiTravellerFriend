@@ -223,7 +223,7 @@ export default function AdminDashboard() {
   const [showMap, setShowMap] = useState(true);
   const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings' | 'assignments' | 'users' | 'logs'>('daily');
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(auth.currentUser);
-  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com"];
+  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com", "muay280243@gmail.com"];
   const isSuperAdmin = currentUser?.email?.toLowerCase() ? superAdmins.includes(currentUser.email.toLowerCase()) : false;
   const [isEditingPoints, setIsEditingPoints] = useState(false);
   const [isEditingDestinations, setIsEditingDestinations] = useState(false);
@@ -429,18 +429,29 @@ export default function AdminDashboard() {
       return;
     }
 
-    console.log('Fetching data for user:', currentUser.email);
+    console.log('Fetching registrations for:', selectedDate || 'All');
 
-    // Fetch Registrations (Limit to last 30 days for performance)
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const dateLimit = thirtyDaysAgo.toISOString().split('T')[0];
+    // Efficient querying: Fetch only registrations for the selected date or 
+    // fall back to a reasonable range if showing all.
+    let qRegs;
+    if (showAllDates) {
+      const thirtyDaysAgo = new Date();
+      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+      const dateLimit = thirtyDaysAgo.toISOString().split('T')[0];
+      qRegs = query(
+        collection(db, 'registrations'), 
+        where('travelDate', '>=', dateLimit),
+        orderBy('travelDate', 'asc'),
+        limit(500)
+      );
+    } else {
+      qRegs = query(
+        collection(db, 'registrations'), 
+        where('travelDate', '==', selectedDate),
+        limit(500)
+      );
+    }
 
-    const qRegs = query(
-      collection(db, 'registrations'), 
-      where('travelDate', '>=', dateLimit),
-      orderBy('travelDate', 'asc')
-    );
     const unsubRegs = onSnapshot(qRegs, (snapshot) => {
       const data = snapshot.docs.map(doc => ({
         id: doc.id,
@@ -450,8 +461,16 @@ export default function AdminDashboard() {
       setLoading(false);
     }, (err) => {
       handleFirestoreError(err, OperationType.LIST, 'registrations');
+      setLoading(false);
     });
 
+    return () => unsubRegs();
+  }, [currentUser, selectedDate, showAllDates]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+
+    // Static/Meta data listeners - only set up once per login
     // Fetch Pickup Points
     const qPoints = query(collection(db, 'pickupPoints'));
     const unsubPoints = onSnapshot(qPoints, (snapshot) => {
@@ -536,7 +555,6 @@ export default function AdminDashboard() {
     });
 
     return () => {
-      unsubRegs();
       unsubPoints();
       unsubDrivers();
       unsubVehicles();

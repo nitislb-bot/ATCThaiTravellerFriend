@@ -117,6 +117,8 @@ export default function RegistrationForm() {
       if (docSnap.exists()) {
         setUserProfile(docSnap.data() as UserProfile);
       }
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, `userProfiles/${currentUser.uid}`);
     });
     return () => unsubProfile();
   }, [currentUser]);
@@ -149,11 +151,15 @@ export default function RegistrationForm() {
     // Fetch Drivers (needed for auto-assignment specialists)
     const unsubDrivers = onSnapshot(collection(db, 'drivers'), (snapshot) => {
       setDrivers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Driver[]);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'drivers');
     });
 
     // Fetch Vehicles (needed for auto-assignment)
     const unsubVehicles = onSnapshot(collection(db, 'vehicles'), (snapshot) => {
       setVehicles(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Vehicle[]);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'vehicles');
     });
 
     return () => {

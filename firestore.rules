@@ -39,6 +39,7 @@ service cloud.firestore {
         request.auth.token.email.lower() == "nitislb@gmail.com" ||
         request.auth.token.email.lower() == "sirimonsuwanno@gmail.com" ||
         request.auth.token.email.lower() == "natnicha.b43@gmail.com" ||
+        request.auth.token.email.lower() == "muay280243@gmail.com" ||
         (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) && getProfile().role == 'admin')
       );
     }
