@@ -1960,12 +1960,12 @@ export default function AdminDashboard() {
         )}
       </AnimatePresence>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
-        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
-          <p className="text-[9px] text-slate-400 font-black uppercase tracking-tighter mb-1">TOTAL</p>
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4 mb-6">
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100">
+          <p className="text-xs text-slate-400 font-black uppercase tracking-widest mb-2">TOTAL</p>
           <div className="flex items-baseline gap-1">
-            <p className="text-xl font-black text-indigo-600">{filteredRegs.length}</p>
-            <span className="text-[8px] font-bold text-slate-300">Book</span>
+            <p className="text-2xl font-black text-indigo-600">{filteredRegs.length}</p>
+            <span className="text-[10px] font-bold text-slate-300 uppercase tracking-tighter">Bookings</span>
           </div>
         </div>
         
@@ -1975,28 +1975,28 @@ export default function AdminDashboard() {
           const colorClass = isHIB ? 'text-blue-600' : isSIB ? 'text-emerald-600' : 'text-purple-600';
           
           return (
-            <div key={dest} className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
-              <p className="text-[9px] text-slate-400 font-black uppercase tracking-tighter mb-1 truncate" title={dest}>{dest}</p>
+            <div key={dest} className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100">
+              <p className="text-xs text-slate-400 font-black uppercase tracking-widest mb-2 truncate" title={dest}>{dest}</p>
               <div className="flex items-baseline gap-1">
-                <p className={cn("text-xl font-black", colorClass)}>{count}</p>
-                <span className="text-[8px] font-bold text-slate-300">Pax</span>
+                <p className={cn("text-2xl font-black", colorClass)}>{count}</p>
+                <span className="text-[10px] font-bold text-slate-300 uppercase tracking-tighter">Pax</span>
               </div>
             </div>
           );
         })}
 
-        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
-          <p className="text-[9px] text-slate-400 font-black uppercase tracking-tighter mb-1">PENDING</p>
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100">
+          <p className="text-xs text-slate-400 font-black uppercase tracking-widest mb-2">PENDING</p>
           <div className="flex items-baseline gap-1">
-            <p className="text-xl font-black text-orange-500">{filteredRegs.filter(r => r.status === 'pending').length}</p>
-            <span className="text-[8px] font-bold text-slate-300">New</span>
+            <p className="text-2xl font-black text-orange-500">{filteredRegs.filter(r => r.status === 'pending').length}</p>
+            <span className="text-[10px] font-bold text-slate-300 uppercase tracking-tighter">New</span>
           </div>
         </div>
-        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
-          <p className="text-[9px] text-slate-400 font-black uppercase tracking-tighter mb-1">DONE</p>
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100">
+          <p className="text-xs text-slate-400 font-black uppercase tracking-widest mb-2">DONE</p>
           <div className="flex items-baseline gap-1">
-            <p className="text-xl font-black text-green-600">{filteredRegs.filter(r => r.status === 'acknowledged').length}</p>
-            <span className="text-[8px] font-bold text-slate-300">Conf</span>
+            <p className="text-2xl font-black text-green-600">{filteredRegs.filter(r => r.status === 'acknowledged').length}</p>
+            <span className="text-[10px] font-bold text-slate-300 uppercase tracking-tighter">Conf</span>
           </div>
         </div>
       </div>
@@ -2172,7 +2172,7 @@ export default function AdminDashboard() {
                           <select 
                             value={reg.vehicleAssigned || 'Pending Assignment'}
                             onChange={(e) => reg.id && handleVehicleUpdate(reg.id, e.target.value)}
-                            className="text-[10px] border border-gray-200 rounded px-1 py-0.5 outline-none focus:ring-1 focus:ring-indigo-500"
+                            className="text-xs border border-gray-200 rounded px-2 py-1 outline-none focus:ring-1 focus:ring-indigo-500 font-bold"
                           >
                             <option value="Pending Assignment">Select Vehicle</option>
                             {vehicles.length > 0 && (
@@ -2190,16 +2190,16 @@ export default function AdminDashboard() {
                               ))}
                             </optgroup>
                           </select>
-                          <div className="flex items-center gap-1">
-                            <Clock className="w-3 h-3 text-gray-400" />
+                          <div className="flex items-center gap-2">
+                            <Clock className="w-4 h-4 text-gray-400" />
                             <input 
                               type="time"
                               defaultValue={reg.pickupTime || ""}
                               onChange={(e) => reg.id && setLocalTimes(prev => ({ ...prev, [reg.id!]: e.target.value }))}
-                              className="text-[10px] border border-gray-200 rounded px-1 py-0.5 w-20 outline-none focus:ring-1 focus:ring-indigo-500"
+                              className="text-xs border border-gray-200 rounded px-2 py-1 w-24 outline-none focus:ring-1 focus:ring-indigo-500 font-black"
                             />
                           </div>
-                          <div className="space-y-1">
+                          <div className="space-y-2">
                             <DriverSelector 
                               drivers={drivers}
                               selectedDriverId={drivers.find(d => d.name === reg.driverName)?.id}
@@ -2218,7 +2218,7 @@ export default function AdminDashboard() {
                               placeholder="Driver Name (Manual)"
                               defaultValue={reg.driverName || ""}
                               onBlur={(e) => reg.id && handleDriverUpdate(reg.id, 'driverName', e.target.value)}
-                              className="w-full text-[9px] border border-gray-200 rounded px-1 py-0.5"
+                              className="w-full text-xs font-medium border border-gray-200 rounded px-2 py-1"
                             />
                           </div>
                         </div>
@@ -2245,15 +2245,15 @@ export default function AdminDashboard() {
                             ))}
                           </select>
                           {reg.pickedUpAt && (
-                            <div className="mt-1 flex items-center gap-1 text-[9px] font-bold text-green-600">
-                              <CheckCircle className="w-3 h-3" /> Picked Up: {format(reg.pickedUpAt.toDate(), 'HH:mm')}
+                            <div className="mt-1 flex items-center gap-1 text-xs font-bold text-green-600">
+                              <CheckCircle className="w-3.5 h-3.5" /> Picked Up: {format(reg.pickedUpAt.toDate(), 'HH:mm')}
                             </div>
                           )}
                           <textarea 
                             placeholder="Delay/Update Message"
                             defaultValue={reg.delayMessage || ""}
                             onBlur={(e) => reg.id && handleDriverUpdate(reg.id, 'delayMessage', e.target.value)}
-                            className="w-full text-[9px] border border-gray-200 rounded px-1 py-0.5 resize-none"
+                            className="w-full text-xs font-medium border border-gray-200 rounded px-2 py-1 resize-none"
                             rows={2}
                           />
                         </div>
@@ -2263,7 +2263,7 @@ export default function AdminDashboard() {
                           {(reg.status === 'pending' || reg.status === 'acknowledged') && (
                             <button 
                               onClick={() => handleQuickConfirm(reg)}
-                              className="p-1.5 text-green-600 hover:bg-green-50 rounded-lg transition-all flex items-center gap-1 font-bold text-[10px]"
+                              className="px-3 py-2 text-green-600 hover:bg-green-50 rounded-xl transition-all flex items-center gap-1.5 font-black text-xs uppercase"
                               title="Verify & Set Pickup Time"
                             >
                               <CheckCircle className="w-4 h-4" /> Verify
@@ -2271,7 +2271,7 @@ export default function AdminDashboard() {
                           )}
                           <button 
                             onClick={() => reg.id && handleReplyMessage(reg.id)}
-                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-all flex items-center gap-1 font-bold text-[10px]"
+                            className="px-3 py-2 text-blue-600 hover:bg-blue-50 rounded-xl transition-all flex items-center gap-1.5 font-black text-xs uppercase"
                             title="Reply to Passenger"
                           >
                             <AlertCircle className="w-4 h-4" /> Reply

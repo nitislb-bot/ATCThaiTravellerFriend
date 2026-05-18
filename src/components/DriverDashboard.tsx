@@ -529,8 +529,8 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                   className="absolute right-0 mt-2 w-72 bg-white rounded-2xl shadow-2xl border border-slate-100 z-50 overflow-hidden"
                 >
                   <div className="p-4 bg-slate-50 border-b border-slate-100 flex justify-between items-center">
-                    <span className="text-xs font-black uppercase tracking-widest text-slate-500">Notifications</span>
-                    <button onClick={() => setNotifications([])} className="text-[10px] font-bold text-blue-600 hover:underline">Clear all</button>
+                    <span className="text-sm font-black uppercase tracking-widest text-slate-500">Notifications</span>
+                    <button onClick={() => setNotifications([])} className="text-xs font-bold text-blue-600 hover:underline">Clear all</button>
                   </div>
                   <div className="max-h-80 overflow-y-auto">
                     {notifications.length === 0 ? (
@@ -538,9 +538,9 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                     ) : (
                       notifications.map(n => (
                         <div key={n.id} className="p-5 border-b border-slate-50 hover:bg-slate-50 transition-colors">
-                          <p className="text-[11px] font-black text-blue-600 uppercase mb-1">{n.taskName}</p>
-                          <p className="text-sm text-slate-700 font-medium">{n.message}</p>
-                          <p className="text-xs text-slate-400 mt-2">{format(n.time, 'HH:mm:ss')}</p>
+                          <p className="text-xs font-black text-blue-600 uppercase mb-1">{n.taskName}</p>
+                          <p className="text-base text-slate-700 font-medium">{n.message}</p>
+                          <p className="text-sm text-slate-400 mt-2">{format(n.time, 'HH:mm:ss')}</p>
                         </div>
                       ))
                     )}
@@ -624,7 +624,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
       )}
 
       {/* Tabs */}
-      <div className="flex bg-white p-1.5 rounded-2xl shadow-sm border border-slate-100 overflow-x-auto thin-scrollbar">
+          <div className="flex bg-white p-1.5 rounded-2xl shadow-sm border border-slate-100 overflow-x-auto thin-scrollbar">
         {[
           { id: 'tasks', label: 'Today', icon: List },
           { id: 'tomorrow', label: 'Tomorrow', icon: Calendar },
@@ -637,13 +637,13 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
             key={tab.id}
             onClick={() => setActiveTab(tab.id as any)}
             className={cn(
-              "flex-1 flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              "flex-1 flex items-center justify-center gap-2 px-8 py-4 rounded-xl text-base font-black transition-all whitespace-nowrap",
               activeTab === tab.id 
-                ? "bg-blue-600 text-white shadow-md" 
+                ? "bg-blue-600 text-white shadow-xl shadow-blue-100 scale-105 z-10" 
                 : "text-slate-500 hover:text-slate-700 hover:bg-slate-50"
             )}
           >
-            <tab.icon className="w-4 h-4" />
+            <tab.icon className="w-5 h-5" />
             {tab.label}
           </button>
         ))}

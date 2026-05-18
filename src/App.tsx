@@ -357,7 +357,13 @@ export default function App() {
           `โดเมนนี้ (${window.location.hostname}) ยังไม่ได้รับการอนุญาตใน Firebase Console โปรดเปิดแอปในหน้าต่างใหม่ (Open in New Tab) หรือเพิ่มโดเมนใน Firebase Console Authorized domains (This domain is not authorized in Firebase. Please open in New Tab or add to Authorized domains.)`,
           'danger'
         );
-      } else if (errorCode !== 'auth/cancelled-popup-request' && errorCode !== 'auth/popup-closed-by-user') {
+      } else if (errorCode === 'auth/cancelled-popup-request') {
+        showAlert(
+          'Login Interrupted',
+          'การเชื่อมต่อถูกขัดจังหวะ หากคุณเห็นข้อความนี้บ่อยครั้ง โปรดคลิกปุ่ม "Open in New Tab" ที่มุมขวาบนเพื่อความเสถียรสูงสุด (Connection interrupted. If this persists, please click "Open in New Tab" in the top right for better stability.)',
+          'warning'
+        );
+      } else if (errorCode !== 'auth/popup-closed-by-user') {
         const tip = errorCode === 'auth/network-request-failed' ? 'โปรดตรวจสอบการเชื่อมต่ออินเทอร์เน็ต (Check internet connection)' : 'ลองเปิดแอปในแท็บใหม่ (Try opening in a new tab)';
         showAlert('Login Failed', `ไม่สามารถเข้าสู่ระบบได้: ${errorMessage} [Code: ${errorCode}]\n\n${tip}`, 'danger');
       }
@@ -535,7 +541,20 @@ export default function App() {
       </nav>
 
       {/* Main Content */}
-      <main className="max-w-[1800px] mx-auto px-6 lg:px-10 py-12 flex flex-col items-center">
+      <main className="max-w-[1800px] mx-auto px-6 lg:px-10 py-8 flex flex-col items-center">
+        {!user && !isAuthLoading && (
+          <motion.div 
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="w-full max-w-2xl mb-8 p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-center gap-4 text-amber-800"
+          >
+            <AlertCircle className="w-6 h-6 shrink-0" />
+            <div className="text-xs font-bold leading-relaxed">
+              <p>หากปุ่ม Sign In คลิกแล้วไม่ขึ้นหน้าต่างใหม่ โปรดคลิกปุ่ม <span className="bg-amber-200 px-1 rounded text-amber-900 border border-amber-300">Open in new tab</span> ที่มุมบนขวาของหน้าจอ</p>
+              <p className="mt-1 opacity-75">(If Sign In popup doesn't appear, please use the "Open in new tab" button in the top right corner.)</p>
+            </div>
+          </motion.div>
+        )}
         <AnimatePresence mode="wait">
           {activeTab === 'register' && (
             <motion.div
