@@ -23,7 +23,14 @@ export default function FleetAssistant({ onClose }: { onClose: () => void }) {
   ]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleQuota = () => setIsQuotaExceeded(true);
+    window.addEventListener('firestore-quota-exceeded', handleQuota);
+    return () => window.removeEventListener('firestore-quota-exceeded', handleQuota);
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -51,6 +58,7 @@ export default function FleetAssistant({ onClose }: { onClose: () => void }) {
   };
 
   const enrollDriver = async (args: any) => {
+    if (isQuotaExceeded) return { error: "Daily write quota exceeded. Cannot register new drivers." };
     const { name, email, phone, joiningDate, expiryDate, status } = args;
     
     // Check if already exists
@@ -105,6 +113,7 @@ export default function FleetAssistant({ onClose }: { onClose: () => void }) {
   };
 
   const updateDriverDates = async (args: any) => {
+    if (isQuotaExceeded) return { error: "Daily write quota exceeded. Cannot update records." };
     const { identifier, joiningDate, expiryDate } = args;
     const driver = await findDriver(identifier);
     if (!driver) return { error: `Driver "${identifier}" not found.` };
@@ -140,6 +149,7 @@ export default function FleetAssistant({ onClose }: { onClose: () => void }) {
   };
 
   const updateDriverStatus = async (args: any) => {
+    if (isQuotaExceeded) return { error: "Daily write quota exceeded. Cannot update status." };
     const { identifier, status, reason } = args;
     const driver = await findDriver(identifier);
     if (!driver) return { error: `Driver "${identifier}" not found.` };
@@ -164,6 +174,43 @@ export default function FleetAssistant({ onClose }: { onClose: () => void }) {
       };
     } catch (e) {
       return { error: `Status update failed: ${e}` };
+    }
+  };
+
+  const checkDriverSchedule = async (args: any) => {
+    const { identifier, date } = args;
+    const driver = await findDriver(identifier);
+    if (!driver) return { error: `Driver "${identifier}" not found.` };
+
+    const targetDate = date || format(new Date(), 'yyyy-MM-dd');
+    
+    try {
+      const q = query(
+        collection(db, 'registrations'),
+        where('driverId', '==', driver.id),
+        where('travelDate', '==', targetDate)
+      );
+      const snap = await getDocs(q);
+      
+      const schedule = snap.docs.map(doc => {
+        const data = doc.data();
+        return {
+          passenger: data.fullName,
+          pickup: data.pickupPoint,
+          destination: data.destination,
+          time: data.pickupTime || 'Not Set',
+          status: data.status
+        };
+      });
+
+      return {
+        success: true,
+        driver: driver.name,
+        date: targetDate,
+        schedule: schedule.length > 0 ? schedule : "No assignments found for this date."
+      };
+    } catch (e) {
+      return { error: `Failed to check schedule: ${e}` };
     }
   };
 
@@ -209,6 +256,18 @@ export default function FleetAssistant({ onClose }: { onClose: () => void }) {
         },
         required: ["identifier", "status"]
       }
+    },
+    {
+      name: "checkDriverSchedule",
+      description: "Retrieves the assignment schedule for a driver on a specific date.",
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          identifier: { type: Type.STRING, description: "Name or ID of the driver" },
+          date: { type: Type.STRING, description: "Date to check in YYYY-MM-DD (defaults to today)" }
+        },
+        required: ["identifier"]
+      }
     }
   ];
 
@@ -235,7 +294,8 @@ Operational Guidelines:
 2. Validation: Flag Expiry Dates in the past or within 30 days.
 3. Clarity: If status is 'Stop', you MUST ask for a reason if not provided.
 4. Response: Summarize updates in a clean table format in your final response.
-5. Use tools to perform actions on the database.`,
+5. Use tools to perform actions on the database.
+6. When checking schedules, if HIB (SLB HIB base) is mentioned, pay extra attention to matching passenger tickets.`,
           tools: [{ functionDeclarations: tools }],
           toolConfig: { includeServerSideToolInvocations: true }
         }
@@ -251,9 +311,13 @@ Operational Guidelines:
           if (call.name === "enrollDriver") result = await enrollDriver(call.args);
           if (call.name === "updateDriverDates") result = await updateDriverDates(call.args);
           if (call.name === "updateDriverStatus") result = await updateDriverStatus(call.args);
+          if (call.name === "checkDriverSchedule") result = await checkDriverSchedule(call.args);
 
-          if (result && result.driver) {
+          if (result && result.driver && !call.name.includes("Schedule")) {
             tableData.push(result.driver);
+          }
+          if (result && result.schedule) {
+            finalContent += `\n\nSchedule for ${result.driver} on ${result.date}:\n${JSON.stringify(result.schedule, null, 2)}`;
           }
           if (result && result.error) {
             finalContent += `\n\nError: ${result.error}`;

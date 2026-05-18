@@ -249,9 +249,18 @@ export default function App() {
                 }
 
                 if (needsUpdate) {
-                  await setDoc(profileRef, { ...updatedFields, lastActive: serverTimestamp() }, { merge: true });
+                  try {
+                    await setDoc(profileRef, { ...updatedFields, lastActive: serverTimestamp() }, { merge: true });
+                  } catch (e: any) {
+                    // Suppress noisy UI alerts for background profile sync failures
+                    if (e?.message?.includes('Quota exceeded') || String(e).includes('resource-exhausted')) {
+                      setIsQuotaExceeded(true);
+                    }
+                    console.warn("Could not sync profile update (Quota?):", e);
+                  }
                 }
                 
+                // Use server-side values primarily for initial state
                 setUserProfile(data);
                 setIsAuthLoading(false);
               } else {
@@ -270,7 +279,15 @@ export default function App() {
                 if (isInvited || isAutoDriver) newProfile.isInvited = true;
                 if (isInvited && inviteData?.phone) newProfile.phoneNumber = inviteData.phone;
                 
-                await setDoc(profileRef, newProfile);
+                try {
+                  await setDoc(profileRef, newProfile);
+                } catch (e: any) {
+                  // Suppress noisy UI alerts for background profile creation failures
+                  if (e?.message?.includes('Quota exceeded') || String(e).includes('resource-exhausted')) {
+                    setIsQuotaExceeded(true);
+                  }
+                  console.warn("Could not create profile (Quota?):", e);
+                }
                 setUserProfile(newProfile);
                 setIsAuthLoading(false);
               }
@@ -406,7 +423,7 @@ export default function App() {
   const isPendingApproval = userProfile?.approvalStatus === 'pending' && !isSuperAdmin;
 
   const handleRegisterAsDriver = async () => {
-    if (!user) return;
+    if (!user || isQuotaExceeded) return;
     try {
       const driverName = userProfile?.name || user.displayName || user.email?.split('@')[0] || 'Unknown Driver';
       const newProfile: UserProfile = {
@@ -428,30 +445,15 @@ export default function App() {
       setUserProfile(newProfile);
       setActiveTab('driver');
       showAlert("Success", "You are now registered as a Driver!", "success");
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error registering as driver:", err);
-      showAlert("Error", "Failed to register as driver.", "danger");
+      if (String(err).includes('resource-exhausted')) {
+        showAlert("Quota Limit", "ไม่สามารถบันทึกข้อมูลได้เนื่องจากโควต้าของวันนี้เต็มแล้ว (Quota limit reached).", "warning");
+      } else {
+        showAlert("Error", "Failed to register as driver.", "danger");
+      }
     }
   };
-
-  if (isQuotaExceeded) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50">
-        <div className="max-w-md w-full bg-white p-8 rounded-3xl shadow-2xl text-center space-y-4 border border-red-100">
-          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto text-red-600">
-            <AlertCircle className="w-8 h-8" />
-          </div>
-          <h2 className="text-xl font-bold text-slate-900">Quota Exceeded</h2>
-          <p className="text-slate-500 text-sm">
-            การใช้งานฐานข้อมูลเกินขีดจำกัดที่กำหนดไว้สำหรับวันนี้ (Quota Exceeded) กรุณากลับมาใช้งานใหม่อีกครั้งในวันพรุ่งนี้
-          </p>
-          <p className="text-slate-400 text-xs">
-            Daily read/write quotas have been reached. Limits are reset at midnight Pacific Time.
-          </p>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <ErrorBoundary>
@@ -459,6 +461,11 @@ export default function App() {
       <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
       {/* Header */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-50 shadow-sm">
+        {isQuotaExceeded && (
+          <div className="bg-red-600 text-white px-4 py-2 text-center text-xs font-black uppercase tracking-widest animate-pulse">
+            Database Quota Limit Reached - Using Read-Only Capacity (โควต้าการเขียนเต็ม - ใช้งานได้เฉพาะการอ่าน)
+          </div>
+        )}
         <div className="max-w-[1800px] mx-auto px-6 lg:px-10 h-20 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-indigo-200">
@@ -563,12 +570,12 @@ export default function App() {
               <AlertCircle className="w-10 h-10" />
             </div>
             <div>
-              <h3 className="text-xl font-black uppercase tracking-tight">Database Quota Full / ระบบโควต้าเต็ม</h3>
+              <h3 className="text-xl font-black uppercase tracking-tight">Write Quota Exceeded / โควต้าการเขียนเต็ม</h3>
               <p className="text-sm font-bold text-red-100 mt-1">
-                ขณะนี้ปริมาณการใช้งานถึงขีดจำกัดสำหรับวันนี้แล้ว (Daily Limit Reached). ระบบจะรีเซ็ตในวันพรุ่งนี้เวลา 14:00 น. ขออภัยอย่างสูงหากท่านไม่สามารถบันทึกข้อมูลได้ในขณะนี้
+                ขณะนี้ปริมาณการใช้งานถึงขีดจำกัดสำหรับวันนี้แล้ว (Write Limit Reached). ท่านยังสามารถดูข้อมูลเดิมได้ แต่จะไม่สามารถลงทะเบียนใหม่หรือแก้ไขข้อมูลได้ในขณะนี้ ระบบจะรีเซ็ตในวันพรุ่งนี้เวลา 14:00 น.
               </p>
               <p className="text-xs text-red-200 mt-2 italic font-medium">
-                Limits help ensure free service. Resets in Approx. {24 - new Date().getUTCHours()} hours.
+                Daily free-tier write limits reached. Read-only mode active. Resets at midnight PT.
               </p>
             </div>
           </motion.div>
@@ -596,7 +603,7 @@ export default function App() {
               exit={{ opacity: 0, y: -20 }}
               className="w-full flex justify-center"
             >
-              <RegistrationForm />
+              <RegistrationForm isQuotaExceeded={isQuotaExceeded} />
             </motion.div>
           )}
 
@@ -614,7 +621,7 @@ export default function App() {
                   <p className="text-slate-500 font-medium">กำลังตรวจสอบสิทธิ์...</p>
                 </div>
               ) : isDriver ? (
-                <DriverDashboard profile={userProfile!} />
+                <DriverDashboard profile={userProfile!} isQuotaExceeded={isQuotaExceeded} />
               ) : (
                 <div className="max-w-md w-full bg-white p-12 rounded-3xl shadow-2xl border border-slate-100 text-center space-y-6">
                   <div className="w-20 h-20 bg-indigo-100 rounded-3xl flex items-center justify-center mx-auto text-indigo-600">
@@ -645,7 +652,7 @@ export default function App() {
                   <p className="text-slate-500 font-medium">กำลังตรวจสอบสิทธิ์...</p>
                 </div>
               ) : isAdmin ? (
-                <AdminDashboard />
+                <AdminDashboard isQuotaExceeded={isQuotaExceeded} />
               ) : (
                 <div className="max-w-md w-full bg-white p-12 rounded-3xl shadow-2xl border border-slate-100 text-center space-y-6">
                   <div className="w-20 h-20 bg-indigo-100 rounded-3xl flex items-center justify-center mx-auto text-indigo-600">

@@ -88,8 +88,6 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: errInfo }));
     }
-    // Return early for quota errors to prevent crashing the app with an uncaught exception
-    return;
   }
   
   throw new Error(JSON.stringify(errInfo));

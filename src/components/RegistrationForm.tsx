@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { collection, addDoc, serverTimestamp, query, where, onSnapshot, updateDoc, doc, getDoc, orderBy, limit } from 'firebase/firestore';
 import { db, auth } from '../firebase';
-import { MapPin, Phone, User, CheckCircle2, Loader2, Calendar, Ticket, Clock, AlertCircle, CheckCircle, Map as MapIcon, Share2, Users } from 'lucide-react';
+import { MapPin, Phone, User, CheckCircle2, Loader2, Calendar, Ticket, Clock, AlertCircle, CheckCircle, Map as MapIcon, Share2, Users, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn, handleFirestoreError, OperationType, logAction } from '../lib/utils';
 import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication, UserProfile } from '../types';
@@ -72,9 +72,12 @@ interface FormData {
 
 import { DESTINATIONS } from '../constants';
 
-export default function RegistrationForm() {
+export default function RegistrationForm({ isQuotaExceeded: isQuotaExceededProp }: { isQuotaExceeded?: boolean }) {
   const [activeTab, setActiveTab] = useState<'form' | 'tickets'>('form');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
+  const [isQuotaExceededInternal, setIsQuotaExceededInternal] = useState(false);
+  const isQuotaExceeded = isQuotaExceededProp || isQuotaExceededInternal;
   const [isSuccess, setIsSuccess] = useState(false);
   const [myTickets, setMyTickets] = useState<Registration[]>([]);
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
@@ -215,6 +218,12 @@ export default function RegistrationForm() {
     };
   }, [currentUser]);
 
+  useEffect(() => {
+    const handleQuota = () => setIsQuotaExceededInternal(true);
+    window.addEventListener('firestore-quota-exceeded', handleQuota);
+    return () => window.removeEventListener('firestore-quota-exceeded', handleQuota);
+  }, []);
+
   const { register, handleSubmit, formState: { errors }, reset, watch } = useForm<FormData>({
     defaultValues: {
       destination: 'SLB HIB base'
@@ -224,8 +233,8 @@ export default function RegistrationForm() {
   const travelDate = watch('travelDate');
 
   const onSubmit = async (data: FormData) => {
-    if (!currentUser) {
-      handleLogin();
+    if (!currentUser || isQuotaExceeded) {
+      if (!currentUser) handleLogin();
       return;
     }
 
@@ -236,18 +245,20 @@ export default function RegistrationForm() {
     const isLate = travelDateTime - now < twentyFourHoursInMs;
 
     setIsSubmitting(true);
+    isSubmittingRef.current = true;
     
     // Create a timeout to prevent infinite loading if Firestore retries on quota
     const submissionTimeout = setTimeout(() => {
-      if (isSubmitting) {
+      if (isSubmittingRef.current) {
         setIsSubmitting(false);
+        isSubmittingRef.current = false;
         showAlert(
           'Submission Taking Longer Than Expected',
-          'การส่งข้อมูลใช้เวลานานเกินไป อาจเกิดจากระบบโควต้าเต็มหรือสัญญาณอินเทอร์เน็ตไม่เสถียร (Submission is slow, possibly due to quota limits or slow connection). หากรอนานเกิน 30 วินาที โปรดรีเฟรชหน้าจอหรือติดต่อฝ่ายขนส่ง (Please refresh or contact admin if this persists.)',
+          'การส่งข้อมูลใช้เวลานานเกินไป อาจเกิดจากปริมาณการใช้งานระบบถึงขีดจำกัดสูงสุด (Submission is slow, possibly due to quota limits). หากรอนานเกิน 20 วินาที โปรดรีเฟรชหน้าจอ (Please refresh if this persists.)',
           'warning'
         );
       }
-    }, 15000);
+    }, 20000);
     
     let driverId = null;
     let driverName = null;
@@ -303,6 +314,7 @@ export default function RegistrationForm() {
       });
       
       clearTimeout(submissionTimeout);
+      isSubmittingRef.current = false;
       logAction(isLate ? 'Late Ticket Attempt' : 'New Ticket Registration', 'registrations', `${data.fullName} to ${data.destination} on ${data.travelDate}`, data.fullName);
       
       if (isLate) {
@@ -313,7 +325,10 @@ export default function RegistrationForm() {
       }
       setActiveTab('tickets');
     } catch (error: any) {
+      clearTimeout(submissionTimeout);
+      isSubmittingRef.current = false;
       if (String(error).includes('resource-exhausted') || error?.code === 'resource-exhausted') {
+        setIsQuotaExceededInternal(true);
         showAlert(
           'Quota Exceeded / โควต้าเต็ม',
           'ขณะนี้โควต้าการจองรถของวันนี้เต็มแล้ว (Daily quota limit reached). ระบบจะทำการรีเซ็ตโควต้าในวันพรุ่งนี้เวลา 14:00 น. ขออภัยในความไม่สะดวก หากเร่งด่วนโปรดติดต่อเจ้าหน้าที่ขนส่งโดยตรง (Please contact transport staff directly for urgent cases.)',
@@ -324,10 +339,12 @@ export default function RegistrationForm() {
       }
     } finally {
       setIsSubmitting(false);
+      isSubmittingRef.current = false;
     }
   };
 
   const handleAcknowledge = async (ticketId: string) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(doc(db, 'registrations', ticketId), {
         status: 'acknowledged'
@@ -514,13 +531,23 @@ export default function RegistrationForm() {
               {errors.phoneNumber && <p className="text-xs text-red-500 font-bold">{errors.phoneNumber.message}</p>}
             </div>
 
-            <div className="p-5 bg-indigo-50/50 border border-indigo-100 rounded-2xl space-y-2">
-              <h4 className="text-[10px] font-black text-indigo-600 uppercase tracking-widest flex items-center gap-2">
-                <AlertCircle className="w-3 h-3" /> Booking Guideline
-              </h4>
-              <p className="text-[11px] text-indigo-700 font-semibold leading-relaxed">
-                กรุณาจองล่วงหน้าอย่างน้อย 24 ชม. เพื่อให้เจ้าหน้าที่จัดสายรถได้อย่างมีประสิทธิภาพ (Please book at least 24 hours in advance)
-              </p>
+            <div className="p-5 bg-indigo-50/50 border border-indigo-100 rounded-2xl space-y-3">
+              <div className="space-y-1">
+                <h4 className="text-[10px] font-black text-indigo-600 uppercase tracking-widest flex items-center gap-2">
+                  <AlertCircle className="w-3 h-3" /> Booking Guideline
+                </h4>
+                <p className="text-[11px] text-indigo-700 font-semibold leading-relaxed">
+                  กรุณาจองล่วงหน้าอย่างน้อย 24 ชม. เพื่อให้เจ้าหน้าที่จัดสายรถได้อย่างมีประสิทธิภาพ (Please book at least 24 hours in advance)
+                </p>
+              </div>
+              <div className="pt-2 border-t border-indigo-100 space-y-1">
+                <h4 className="text-[10px] font-black text-amber-600 uppercase tracking-widest flex items-center gap-2">
+                  <ShieldCheck className="w-3 h-3" /> Eligibility
+                </h4>
+                <p className="text-[10px] text-amber-700 font-bold leading-relaxed italic">
+                  * สำหรับพนักงาน SBS เท่านั้น ไม่รวมพนักงาน Client (For SBS team support only, does not include Client employees)
+                </p>
+              </div>
             </div>
           </div>
 
@@ -579,13 +606,21 @@ export default function RegistrationForm() {
             <div className="space-y-3">
                <button
                 type="submit"
-                disabled={isSubmitting}
-                className="w-full bg-indigo-600 text-white h-16 rounded-2xl font-black text-lg shadow-xl shadow-indigo-100 hover:bg-indigo-700 hover:-translate-y-0.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-3"
+                disabled={isSubmitting || isQuotaExceeded}
+                className={cn(
+                  "w-full h-16 rounded-2xl font-black text-lg shadow-xl shadow-indigo-100 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-3",
+                  isQuotaExceeded ? "bg-slate-400 text-white cursor-not-allowed" : "bg-indigo-600 text-white hover:bg-indigo-700 hover:-translate-y-0.5"
+                )}
               >
                 {isSubmitting ? (
                   <>
                     <Loader2 className="w-6 h-6 animate-spin" />
                     กำลังประมวลผล...
+                  </>
+                ) : isQuotaExceeded ? (
+                  <>
+                    <AlertCircle className="w-6 h-6" />
+                    Quota Full (ระบบเต็ม)
                   </>
                 ) : (
                   <>
@@ -594,6 +629,11 @@ export default function RegistrationForm() {
                   </>
                 )}
               </button>
+              {isQuotaExceeded && (
+                <p className="text-[11px] text-red-600 text-center font-bold">
+                  ระบบโควต้าการบันทึกข้อมูลของวันนี้เต็มแล้ว โปรดลองใหม่พรุ่งนี้เวลา 14:00 น.
+                </p>
+              )}
               <p className="text-[10px] text-slate-400 text-center font-bold uppercase tracking-wider">
                 Authorized Personnel Only • Secure 256-bit Connection
               </p>

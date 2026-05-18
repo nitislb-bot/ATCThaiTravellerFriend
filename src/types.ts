@@ -34,6 +34,7 @@ export interface UserProfile {
   role: 'admin' | 'user' | 'driver';
   driverId?: string;
   assignedDestination?: string;
+  assignedDestinations?: string[];
   assignedVehicleId?: string;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   approvedAt?: any;
@@ -99,6 +100,7 @@ export interface Driver {
   email?: string;
   status: 'active' | 'inactive';
   assignedDestination?: string;
+  assignedDestinations?: string[];
   assignedVehicleId?: string;
   joiningDate?: any;
   expiryDate?: any;

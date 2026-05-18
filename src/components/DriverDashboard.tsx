@@ -39,7 +39,7 @@ function ChangeView({ center }: { center: [number, number] }) {
   return null;
 }
 
-export default function DriverDashboard({ profile }: { profile: UserProfile }) {
+export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExceededProp }: { profile: UserProfile, isQuotaExceeded?: boolean }) {
   const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com", "muay280243@gmail.com"];
   const isSuperAdmin = auth.currentUser?.email?.toLowerCase() ? superAdmins.includes(auth.currentUser.email.toLowerCase()) : false;
   
@@ -49,7 +49,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   const driverEmails = [auth.currentUser?.email?.toLowerCase()].filter(Boolean) as string[];
   const driverIds = [effectiveDriverId].filter(Boolean) as string[];
   const allPossibleIds = Array.from(new Set([...driverIds, ...driverEmails]));
-
+  
   const [tasks, setTasks] = useState<Registration[]>([]);
   const lastTasksRef = useRef<Record<string, Registration>>({});
   const [notifications, setNotifications] = useState<{id: string, message: string, taskName: string, time: Date}[]>([]);
@@ -71,7 +71,18 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [viewingApp, setViewingApp] = useState<DriverApplication | null>(null);
   const [isTripActive, setIsTripActive] = useState(false);
+  const [isQuotaExceededInternal, setIsQuotaExceededInternal] = useState(false);
+  const isQuotaExceeded = isQuotaExceededProp || isQuotaExceededInternal;
   const heartbeatInterval = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    const handleQuota = () => {
+      setIsQuotaExceededInternal(true);
+      stopHeartbeat();
+    };
+    window.addEventListener('firestore-quota-exceeded', handleQuota);
+    return () => window.removeEventListener('firestore-quota-exceeded', handleQuota);
+  }, []);
 
   // Fetch assigned tasks for today and future
   useEffect(() => {
@@ -233,7 +244,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
       heartbeatInterval.current = null;
     }
     // Update status to offline when trip ends
-    if (effectiveDriverId) {
+    if (effectiveDriverId && !isQuotaExceeded) {
       setDoc(doc(db, 'driverLocations', effectiveDriverId), {
         status: 'offline',
         lastUpdate: serverTimestamp()
@@ -242,14 +253,14 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   };
 
   const updateLocation = () => {
-    if (!navigator.geolocation) return;
+    if (!navigator.geolocation || isQuotaExceeded) return;
 
     navigator.geolocation.getCurrentPosition(
       async (position) => {
         const { latitude, longitude } = position.coords;
         setCurrentLocation([latitude, longitude]);
 
-        if (effectiveDriverId) {
+        if (effectiveDriverId && !isQuotaExceeded) {
           try {
             await setDoc(doc(db, 'driverLocations', effectiveDriverId), {
               driverId: effectiveDriverId,
@@ -270,6 +281,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   };
 
   const handleStartTrip = () => {
+    if (isQuotaExceeded) return;
     setIsTripActive(true);
     logAction('Start Trip', 'fleet', `Driver ${profile.name} started a trip for ${todayTasks.length} passengers`);
     // Update all today's assigned tasks to 'en_route'
@@ -282,6 +294,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   };
 
   const handleEndTrip = () => {
+    if (isQuotaExceeded) return;
     setIsTripActive(false);
     logAction('End Trip', 'fleet', `Driver ${profile.name} ended their active trip`);
     // Optionally update tasks to 'completed' if they were en_route
@@ -297,6 +310,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   };
 
   const handlePickup = async (taskId: string) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(doc(db, 'registrations', taskId), {
         status: 'en_route',
@@ -308,6 +322,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   };
 
   const handleCompleteTask = async (taskId: string) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(doc(db, 'registrations', taskId), {
         status: 'completed',
@@ -352,7 +367,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   };
 
   const updateStatus = async (status: 'active' | 'inactive', reason: string | null) => {
-    if (!driverRecord?.id) return;
+    if (isQuotaExceeded || !driverRecord?.id) return;
     setIsUpdatingStatus(true);
     try {
       await updateDoc(doc(db, 'drivers', driverRecord.id), {
@@ -370,7 +385,63 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
     }
   };
 
+  const handleToggleDriverDestination = async (driverId: string, destName: string) => {
+    if (isQuotaExceeded) return;
+    try {
+      const driver = allDrivers.find(d => d.id === driverId);
+      if (!driver) return;
+
+      const currentDestinations = driver.assignedDestinations || [];
+      let newDestinations: string[];
+      
+      if (currentDestinations.includes(destName)) {
+        newDestinations = currentDestinations.filter(d => d !== destName);
+      } else {
+        newDestinations = [...currentDestinations, destName];
+      }
+
+      await updateDoc(doc(db, 'drivers', driverId), { 
+        assignedDestinations: newDestinations,
+        assignedDestination: newDestinations[0] || '' // Fallback
+      });
+      
+      if (driver.email) {
+        const profileRef = doc(db, 'userProfiles', driver.id!);
+        await updateDoc(profileRef, { 
+          assignedDestinations: newDestinations,
+          assignedDestination: newDestinations[0] || ''
+        }).catch(() => {});
+      }
+
+      // Auto-assign existing pending tickets if we added a destination
+      if (newDestinations.includes(destName)) {
+        const { getDocs, query, collection, where, updateDoc: firestoreUpdateDoc } = await import('firebase/firestore');
+        const q = query(
+          collection(db, 'registrations'), 
+          where('destination', '==', destName),
+          where('status', '==', 'pending')
+        );
+        const snapshot = await getDocs(q);
+        const vehicle = vehicles.find(v => v.id === driver?.assignedVehicleId);
+        const vehicleStr = vehicle ? `${vehicle.type} (${vehicle.plateNumber})` : 'Pending Assignment';
+
+        for (const regDoc of snapshot.docs) {
+          await firestoreUpdateDoc(regDoc.ref, {
+            driverId: driverId,
+            driverName: driver?.name || '',
+            driverPhone: driver?.phone || '',
+            vehicleAssigned: vehicleStr,
+            updatedAt: serverTimestamp()
+          });
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `drivers/${driverId}`);
+    }
+  };
+
   const handleSetDriverDestination = async (driverId: string, destName: string) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(doc(db, 'drivers', driverId), { assignedDestination: destName });
       
@@ -409,6 +480,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   };
 
   const handleSetDriverVehicle = async (driverId: string, vehicleId: string) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(doc(db, 'drivers', driverId), { assignedVehicleId: vehicleId });
       await updateDoc(doc(db, 'userProfiles', driverId), { assignedVehicleId: vehicleId }).catch(() => {});
@@ -442,8 +514,9 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
     }
   };
 
+
   const handleAdminUpdateTask = async (taskId: string) => {
-    if (!editingTaskId) return;
+    if (isQuotaExceeded || !editingTaskId) return;
     try {
       await updateDoc(doc(db, 'registrations', taskId), {
         ...editValues,
@@ -630,7 +703,6 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
         {[
           { id: 'tasks', label: 'Today', icon: List },
           { id: 'tomorrow', label: 'Tomorrow', icon: Calendar },
-          { id: 'calendar', label: 'Upcoming', icon: Calendar },
           { id: 'map', label: 'Live Map', icon: MapIcon },
           { id: 'profile', label: 'My Profile', icon: User },
           ...(isSuperAdmin ? [{ id: 'fleet', label: 'Fleet Management', icon: Users }] : []),
@@ -662,30 +734,34 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
           >
             <h3 className="text-lg font-bold text-slate-800 px-2">Assignments for Today</h3>
             
-            {driverRecord?.assignedDestination && (
-              <div className="bg-gradient-to-r from-blue-600 to-indigo-700 p-6 rounded-3xl text-white shadow-xl shadow-blue-100 flex items-center justify-between overflow-hidden relative group">
-                <div className="absolute -right-4 -bottom-4 opacity-10 transform rotate-12 transition-transform group-hover:scale-110">
-                  <Navigation className="w-32 h-32" />
-                </div>
-                <div className="space-y-1 relative z-10">
-                  <p className="text-[10px] font-black uppercase tracking-[0.2em] opacity-80">Regular Assigned Destination</p>
-                  <h4 className="text-xl font-black">{driverRecord.assignedDestination}</h4>
-                  <div className="flex items-center gap-2 mt-2">
-                    <div className="px-2 py-0.5 bg-white/20 rounded-lg text-[9px] font-bold">PRIMARY ROUTE</div>
-                    <div className="px-2 py-0.5 bg-white/20 rounded-lg text-[9px] font-bold">SCALABLE AUTO-ASSIGN</div>
+            {(driverRecord?.assignedDestinations?.length ? driverRecord.assignedDestinations : (driverRecord?.assignedDestination ? [driverRecord.assignedDestination] : [])).map((destName, idx) => {
+              const destObj = destinations.find(d => d.name === destName);
+              return (
+                <div key={idx} className="bg-gradient-to-r from-blue-600 to-indigo-700 p-6 rounded-3xl text-white shadow-xl shadow-blue-100 flex items-center justify-between overflow-hidden relative group">
+                  <div className="absolute -right-4 -bottom-4 opacity-10 transform rotate-12 transition-transform group-hover:scale-110">
+                    <Navigation className="w-32 h-32" />
                   </div>
+                  <div className="space-y-1 relative z-10">
+                    <p className="text-[10px] font-black uppercase tracking-[0.2em] opacity-80">
+                      {idx === 0 ? "Primary Specialist Route" : `Additional Route #${idx}`}
+                    </p>
+                    <h4 className="text-xl font-black">{destName}</h4>
+                    <div className="flex items-center gap-2 mt-2">
+                      <div className="px-2 py-0.5 bg-white/20 rounded-lg text-[9px] font-bold">ROUTE SPECIALIST</div>
+                      <div className="px-2 py-0.5 bg-white/20 rounded-lg text-[9px] font-bold">AUTO-ASSIGN ENABLED</div>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={() => {
+                      if (destObj) window.open(`https://www.google.com/maps/dir/?api=1&destination=${destObj.lat},${destObj.lng}`, '_blank');
+                    }}
+                    className="bg-white text-indigo-600 p-4 rounded-2xl shadow-lg hover:scale-105 transition-transform relative z-10"
+                  >
+                    <Navigation className="w-6 h-6" />
+                  </button>
                 </div>
-                <button 
-                  onClick={() => {
-                    const dest = pickupPoints.find(p => p.name === driverRecord.assignedDestination);
-                    if (dest) window.open(`https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}`, '_blank');
-                  }}
-                  className="bg-white text-indigo-600 p-4 rounded-2xl shadow-lg hover:scale-105 transition-transform relative z-10"
-                >
-                  <Navigation className="w-6 h-6" />
-                </button>
-              </div>
-            )}
+              );
+            })}
 
             {todayTasks.length > 0 ? (
               todayTasks.map((task) => (
@@ -958,41 +1034,6 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
           </motion.div>
         )}
 
-        {activeTab === 'calendar' && (
-          <motion.div
-            key="calendar"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            className="space-y-4"
-          >
-            <h3 className="text-lg font-bold text-slate-800 px-2">Upcoming Assignments</h3>
-            <div className="grid grid-cols-1 gap-3">
-              {upcomingTasks.map((task) => (
-                <div key={task.id} className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 bg-indigo-50 rounded-xl flex flex-col items-center justify-center text-indigo-600">
-                      <span className="text-[10px] font-black uppercase">{format(parseISO(task.travelDate), 'MMM')}</span>
-                      <span className="text-lg font-black leading-none">{format(parseISO(task.travelDate), 'dd')}</span>
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-slate-900">{task.pickupPoint}</h4>
-                      <p className="text-xs text-slate-500">To: {task.destination}</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm font-black text-indigo-600">{task.pickupTime}</p>
-                    <p className="text-[10px] text-slate-400 font-bold uppercase">{task.fullName}</p>
-                  </div>
-                </div>
-              ))}
-              {upcomingTasks.length === 0 && (
-                <p className="text-center text-slate-400 py-10">No upcoming tasks.</p>
-              )}
-            </div>
-          </motion.div>
-        )}
-
         {activeTab === 'map' && (
           <motion.div
             key="map"
@@ -1041,28 +1082,36 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                 );
               })}
 
-              {/* Show All Route-Relevant Points if driver has a regular route */}
-              {driverRecord?.assignedDestination && pickupPoints.map(point => {
-                // If this point has a default for the driver's route, or is a generally relevant point
-                const isRelevant = point.destinationDefaults?.[driverRecord.assignedDestination!] === effectiveDriverId || 
-                                   point.defaultDriverId === effectiveDriverId;
+              {/* Show All Route-Relevant Points if driver has regular routes */}
+              {(() => {
+                const myDestinations = driverRecord?.assignedDestinations?.length 
+                  ? driverRecord.assignedDestinations 
+                  : (driverRecord?.assignedDestination ? [driverRecord.assignedDestination] : []);
                 
-                if (!isRelevant) return null;
-                // Avoid duplicates if already shown in todayTasks
-                if (todayTasks.some(t => t.pickupPoint === point.name)) return null;
+                if (myDestinations.length === 0) return null;
 
-                return (
-                  <Marker key={`route-${point.id}`} position={[point.lat, point.lng]} opacity={0.6}>
-                    <Popup>
-                      <div className="text-center p-1">
-                        <p className="font-bold text-slate-600">{point.name}</p>
-                        <p className="text-[9px] text-slate-400 uppercase font-black tracking-widest mt-1">Your Regular Pickup Point</p>
-                        <p className="text-[8px] text-indigo-500 font-bold mt-1">For route: {driverRecord.assignedDestination}</p>
-                      </div>
-                    </Popup>
-                  </Marker>
-                );
-              })}
+                return pickupPoints.map(point => {
+                  const isRelevant = myDestinations.some(dest => point.destinationDefaults?.[dest] === effectiveDriverId) || 
+                                     point.defaultDriverId === effectiveDriverId;
+                  
+                  if (!isRelevant) return null;
+                  if (todayTasks.some(t => t.pickupPoint === point.name)) return null;
+
+                  const assignedDest = myDestinations.find(dest => point.destinationDefaults?.[dest] === effectiveDriverId) || driverRecord?.assignedDestination;
+
+                  return (
+                    <Marker key={`route-${point.id}`} position={[point.lat, point.lng]} opacity={0.6}>
+                      <Popup>
+                        <div className="text-center p-1">
+                          <p className="font-bold text-slate-600">{point.name}</p>
+                          <p className="text-[9px] text-slate-400 uppercase font-black tracking-widest mt-1">Your Regular Pickup Point</p>
+                          <p className="text-[8px] text-indigo-500 font-bold mt-1">For route: {assignedDest}</p>
+                        </div>
+                      </Popup>
+                    </Marker>
+                  );
+                });
+              })()}
             </MapContainer>
             
             {!currentLocation && (
@@ -1259,16 +1308,41 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                             )}
                           </td>
                           <td className="px-6 py-4">
-                            <select
-                              value={driver.assignedDestination || ''}
-                              onChange={(e) => driver.id && handleSetDriverDestination(driver.id, e.target.value)}
-                              className="text-[10px] font-bold bg-blue-50 text-blue-700 border-none rounded-lg py-1 px-2 focus:ring-0 outline-none"
-                            >
-                              <option value="">No Route</option>
-                              {destinations.map(d => (
-                                <option key={d.id} value={d.name}>{d.name}</option>
-                              ))}
-                            </select>
+                            <div className="space-y-2">
+                              <div>
+                                <label className="text-[8px] font-black text-slate-400 uppercase tracking-widest block mb-0.5">Destination Specialist</label>
+                                <select
+                                  value=""
+                                  onChange={(e) => {
+                                    if (e.target.value && driver.id) {
+                                      handleToggleDriverDestination(driver.id, e.target.value);
+                                    }
+                                  }}
+                                  className="text-[10px] font-bold bg-blue-50 text-blue-700 border-none rounded-lg py-1 px-2 focus:ring-0 outline-none w-full"
+                                >
+                                  <option value="">+ Add Specialist Route</option>
+                                  {destinations.filter(d => !(driver.assignedDestinations || []).includes(d.name)).map(d => (
+                                    <option key={d.id} value={d.name}>{d.name}</option>
+                                  ))}
+                                </select>
+                                <div className="flex flex-wrap gap-1 mt-1.5">
+                                  {(driver.assignedDestinations || (driver.assignedDestination ? [driver.assignedDestination] : [])).map((dest, idx) => (
+                                    <span 
+                                      key={idx} 
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-blue-100 text-blue-700 rounded-md text-[9px] font-bold"
+                                    >
+                                      {dest}
+                                      <button 
+                                        onClick={() => driver.id && handleToggleDriverDestination(driver.id, dest)}
+                                        className="hover:bg-blue-200 rounded-full p-0.5"
+                                      >
+                                        <X className="w-2 h-2" />
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
                           </td>
                           <td className="px-6 py-4">
                             <select
@@ -1281,6 +1355,11 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                                 <option key={v.id} value={v.id}>{v.plateNumber} ({v.type})</option>
                               ))}
                             </select>
+                            {driver.assignedVehicleId && (
+                                <span className="text-[9px] text-green-600 font-bold flex items-center gap-1 mt-1">
+                                    <ShieldCheck className="w-2.5 h-2.5" /> Assigned
+                                </span>
+                            )}
                           </td>
                           <td className="px-6 py-4 text-right">
                             {app && (

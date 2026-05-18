@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where, limit, getDocs, writeBatch } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication, UserProfile, SystemLog } from '../types';
-import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search, ChevronDown, Sparkles } from 'lucide-react';
+import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search, ChevronDown, Sparkles, X, RotateCcw } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { signOut, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
@@ -209,7 +209,7 @@ const DriverCarIcon = L.divIcon({
   iconAnchor: [15, 15]
 });
 
-export default function AdminDashboard() {
+export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }: { isQuotaExceeded?: boolean }) {
   const [registrations, setRegistrations] = useState<Registration[]>([]);
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
@@ -218,6 +218,8 @@ export default function AdminDashboard() {
   const [driverLocations, setDriverLocations] = useState<DriverLocation[]>([]);
   const [driverApplications, setDriverApplications] = useState<DriverApplication[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isQuotaExceededInternal, setIsQuotaExceededInternal] = useState(false);
+  const isQuotaExceeded = isQuotaExceededProp || isQuotaExceededInternal;
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [showAllDates, setShowAllDates] = useState(false);
   const [showMap, setShowMap] = useState(true);
@@ -244,6 +246,7 @@ export default function AdminDashboard() {
   const [showAddVehicleForm, setShowAddVehicleForm] = useState(false);
   const [newVehicle, setNewVehicle] = useState({ plateNumber: '', type: '', capacity: '' });
   const [driverSearchTerm, setDriverSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
   const [currentTime, setCurrentTime] = useState(new Date());
   const [showTripSummary, setShowTripSummary] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
@@ -283,6 +286,10 @@ export default function AdminDashboard() {
   });
 
   const askConfirmation = (title: string, message: string, onConfirm: () => void) => {
+    if (isQuotaExceeded) {
+      showAlert('Quota Reached', 'ไม่สามารถบันทึกข้อมูลได้เนื่องจากโควต้าของวันนี้เต็มแล้ว (Quota reached).');
+      return;
+    }
     setConfirmModal({
       isOpen: true,
       title,
@@ -330,12 +337,34 @@ export default function AdminDashboard() {
   // Memoized Grouping logic for Admin
   const filteredRegs = React.useMemo(() => 
     registrations
-      .filter(r => showAllDates || r.travelDate.startsWith(selectedDate))
+      .filter(r => {
+        const matchesDate = showAllDates || r.travelDate.startsWith(selectedDate);
+        if (!matchesDate) return false;
+        
+        if (!searchTerm) return true;
+        const search = searchTerm.toLowerCase();
+        return (
+          r.fullName?.toLowerCase().includes(search) ||
+          r.phoneNumber?.includes(search) ||
+          r.driverName?.toLowerCase().includes(search) ||
+          r.destination?.toLowerCase().includes(search) ||
+          r.pickupPoint?.toLowerCase().includes(search) ||
+          r.id?.toLowerCase().includes(search)
+        );
+      })
       .sort((a, b) => {
         // First sort by priority descending
         const pA = a.priority || 0;
         const pB = b.priority || 0;
         if (pA !== pB) return pB - pA;
+        
+        // Then by travelDate (if showing all)
+        if (a.travelDate !== b.travelDate) return a.travelDate.localeCompare(b.travelDate);
+        
+        // Then by pickupTime to match driver's schedule
+        const timeA = a.pickupTime || '99:99';
+        const timeB = b.pickupTime || '99:99';
+        if (timeA !== timeB) return timeA.localeCompare(timeB);
         
         // Then by createdAt ascending (who booked first)
         const tA = a.createdAt?.toMillis() || 0;
@@ -445,10 +474,25 @@ export default function AdminDashboard() {
         limit(500)
       );
     } else {
+      // Fetch a wider range by default (Yesterday to +7 days) to ensure upcoming/recent are in memory
+      const today = new Date();
+      const yesterday = new Date(today);
+      yesterday.setDate(today.getDate() - 1);
+      const nextWeek = new Date(today);
+      nextWeek.setDate(today.getDate() + 7);
+      
+      const startLimit = yesterday.toISOString().split('T')[0];
+      const endLimit = nextWeek.toISOString().split('T')[0];
+
+      // However, if the selectedDate is outside this range, we must expand it
+      const finalStart = selectedDate < startLimit ? selectedDate : startLimit;
+      const finalEnd = (selectedDate > endLimit ? selectedDate : endLimit) + '\uf8ff';
+
       qRegs = query(
         collection(db, 'registrations'), 
-        where('travelDate', '==', selectedDate),
-        limit(500)
+        where('travelDate', '>=', finalStart),
+        where('travelDate', '<=', finalEnd),
+        limit(1000)
       );
     }
 
@@ -584,6 +628,7 @@ export default function AdminDashboard() {
   }, [currentUser, activeTab]);
 
   const handleAddPickupPoint = async (lat: number, lng: number) => {
+    if (isQuotaExceeded) return;
     setPromptModal({
       isOpen: true,
       title: 'New Pickup Point',
@@ -601,6 +646,7 @@ export default function AdminDashboard() {
   };
 
   const handleAddDestination = async (lat: number, lng: number) => {
+    if (isQuotaExceeded) return;
     setPromptModal({
       isOpen: true,
       title: 'New Destination',
@@ -619,6 +665,7 @@ export default function AdminDashboard() {
 
   const handleAddPickupPointManual = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isQuotaExceeded) return;
     const lat = parseFloat(newPoint.lat);
     const lng = parseFloat(newPoint.lng);
     
@@ -643,6 +690,7 @@ export default function AdminDashboard() {
 
   const handleAddDestinationManual = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isQuotaExceeded) return;
     const lat = parseFloat(newDest.lat);
     const lng = parseFloat(newDest.lng);
     
@@ -666,6 +714,7 @@ export default function AdminDashboard() {
   };
 
   const handleUpdatePickupPoint = async (id: string, lat: number, lng: number) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(firestoreDoc(db, 'pickupPoints', id), { lat, lng });
     } catch (err) {
@@ -673,29 +722,71 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleSetDefaultDriver = async (pointId: string, driverId: string) => {
-    try {
-      await updateDoc(firestoreDoc(db, 'pickupPoints', pointId), { defaultDriverId: driverId });
-      showAlert("Success", "Regular driver assigned to this route.");
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `pickupPoints/${pointId}`);
-    }
-  };
 
-  const handleSetDestinationDefaultDriver = async (pointId: string, destName: string, driverId: string) => {
+  const handleToggleDriverDestination = async (driverId: string, destName: string) => {
+    if (isQuotaExceeded) return;
     try {
-      const point = pickupPoints.find(p => p.id === pointId);
-      if (!point) return;
+      const driver = drivers.find(d => d.id === driverId);
+      if (!driver) return;
+
+      const currentDestinations = driver.assignedDestinations || [];
+      let newDestinations: string[];
       
-      const newDefaults = { ...(point.destinationDefaults || {}), [destName]: driverId };
-      await updateDoc(firestoreDoc(db, 'pickupPoints', pointId), { destinationDefaults: newDefaults });
-      showAlert("Success", `Default driver for ${destName} updated.`);
+      if (currentDestinations.includes(destName)) {
+        newDestinations = currentDestinations.filter(d => d !== destName);
+      } else {
+        newDestinations = [...currentDestinations, destName];
+      }
+
+      await updateDoc(firestoreDoc(db, 'drivers', driverId), { 
+        assignedDestinations: newDestinations,
+        assignedDestination: newDestinations[0] || '' // Fallback for legacy code
+      });
+      
+      if (driver.email) {
+        const profileRef = firestoreDoc(db, 'userProfiles', driver.id!);
+        await updateDoc(profileRef, { 
+          assignedDestinations: newDestinations,
+          assignedDestination: newDestinations[0] || ''
+        }).catch(() => {});
+      }
+
+      // If we added a destination, auto-assign matching pending tickets
+      if (newDestinations.includes(destName)) {
+        const pendingRegs = registrations.filter(r => 
+          r.destination === destName && 
+          (r.status === 'pending' || r.status === 'verified') && 
+          !r.driverId
+        );
+
+        if (pendingRegs.length > 0) {
+          const vehicle = vehicles.find(v => v.id === driver?.assignedVehicleId);
+          const vehicleStr = vehicle ? `${vehicle.type} (${vehicle.plateNumber})` : 'Pending Assignment';
+          
+          const promises = pendingRegs.map(reg => 
+            updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+              driverId: driverId,
+              driverName: driver?.name || '',
+              driverPhone: driver?.phone || '',
+              vehicleAssigned: vehicleStr,
+              updatedAt: serverTimestamp()
+            })
+          );
+          await Promise.all(promises);
+          showAlert("Success", `Routes updated and auto-assigned to ${promises.length} matching tickets.`);
+        } else {
+          showAlert("Success", "Driver routes updated.");
+        }
+      } else {
+        showAlert("Success", "Driver routes updated.");
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `pickupPoints/${pointId}`);
+      handleFirestoreError(err, OperationType.UPDATE, `drivers/${driverId}`);
     }
   };
 
   const handleSetDriverDestination = async (driverId: string, destName: string) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(firestoreDoc(db, 'drivers', driverId), { assignedDestination: destName });
       
@@ -704,14 +795,129 @@ export default function AdminDashboard() {
         const profileRef = firestoreDoc(db, 'userProfiles', driver.id!); // Use driver.id as it's the uid
         await updateDoc(profileRef, { assignedDestination: destName }).catch(() => {});
       }
-      
-      showAlert("Success", "Driver regular route updated.");
+
+      // Auto-assign existing pending/verified tickets for this destination to this driver
+      // This ensures "Fleet Management" settings are applied immediately
+      const pendingRegs = registrations.filter(r => 
+        r.destination === destName && 
+        (r.status === 'pending' || r.status === 'verified') && 
+        !r.driverId
+      );
+
+      if (pendingRegs.length > 0) {
+        const vehicle = vehicles.find(v => v.id === driver?.assignedVehicleId);
+        const vehicleStr = vehicle ? `${vehicle.type} (${vehicle.plateNumber})` : 'Pending Assignment';
+        
+        const promises = pendingRegs.map(reg => 
+          updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+            driverId: driverId,
+            driverName: driver?.name || '',
+            driverPhone: driver?.phone || '',
+            vehicleAssigned: vehicleStr,
+            updatedAt: serverTimestamp()
+          })
+        );
+        await Promise.all(promises);
+        showAlert("Success", `Driver regular route updated and auto-assigned to ${promises.length} matching tickets.`);
+      } else {
+        showAlert("Success", "Driver regular route updated.");
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `drivers/${driverId}`);
     }
   };
 
+  const handleSetDriverVehicle = async (driverId: string, vehicleId: string) => {
+    if (isQuotaExceeded) return;
+    try {
+      await updateDoc(firestoreDoc(db, 'drivers', driverId), { assignedVehicleId: vehicleId });
+      
+      const driver = drivers.find(d => d.id === driverId);
+      if (driver?.email) {
+        const profileRef = firestoreDoc(db, 'userProfiles', driver.id!);
+        await updateDoc(profileRef, { assignedVehicleId: vehicleId }).catch(() => {});
+      }
+
+      // Cascade update to all active tickets assigned to this driver
+      const vehicle = vehicles.find(v => v.id === vehicleId);
+      if (!vehicle) return;
+
+      const vehicleStr = `${vehicle.type} (${vehicle.plateNumber})`;
+      const activeRegs = registrations.filter(r => 
+        r.driverId === driverId && 
+        ['pending', 'verified', 'acknowledged', 'assigned'].includes(r.status)
+      );
+
+      if (activeRegs.length > 0) {
+        const promises = activeRegs.map(reg => 
+          updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+            vehicleAssigned: vehicleStr,
+            updatedAt: serverTimestamp()
+          })
+        );
+        await Promise.all(promises);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `drivers/${driverId}`);
+    }
+  };
+
+  const handleResetDriverAssignments = async (driverId: string) => {
+    if (isQuotaExceeded) return;
+    
+    const driver = drivers.find(d => d.id === driverId);
+    if (!driver) return;
+
+    setConfirmModal({
+      isOpen: true,
+      title: 'Reset Driver Assignments',
+      message: `Are you sure you want to unassign ALL tickets currently linked to ${driver.name}? This will return them to "Pending" status and reset vehicle info.`,
+      confirmText: 'Reset All',
+      onConfirm: async () => {
+        try {
+          setConfirmModal(prev => ({ ...prev, isOpen: false }));
+          setLoading(true);
+          
+          const qReset = query(
+            collection(db, 'registrations'),
+            where('driverId', '==', driverId)
+          );
+          
+          const snapshot = await getDocs(qReset);
+          
+          if (snapshot.empty) {
+            setLoading(false);
+            showAlert('No Tickets Found', `No tickets found assigned to ${driver.name}.`);
+            return;
+          }
+
+          const batch = writeBatch(db);
+          snapshot.docs.forEach((regDoc) => {
+             batch.update(regDoc.ref, {
+               driverId: null,
+               driverName: null,
+               driverPhone: null,
+               vehicleAssigned: 'Pending Assignment',
+               status: 'pending',
+               updatedAt: serverTimestamp()
+             });
+          });
+          
+          await batch.commit();
+          setLoading(false);
+          showAlert('Success', `Reset ${snapshot.docs.length} tickets for ${driver.name}.`);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, 'registrations');
+          setLoading(false);
+        }
+      },
+      showCancel: true,
+      type: 'danger'
+    });
+  };
+
   const handleUpdateDestination = async (id: string, lat: number, lng: number) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(firestoreDoc(db, 'destinations', id), { lat, lng });
     } catch (err) {
@@ -785,6 +991,7 @@ export default function AdminDashboard() {
   };
 
   const handleRenamePickupPoint = async (id: string, oldName: string) => {
+    if (isQuotaExceeded) return;
     setPromptModal({
       isOpen: true,
       title: 'Rename Pickup Point',
@@ -803,6 +1010,7 @@ export default function AdminDashboard() {
   };
 
   const handleRenameDestination = async (id: string, oldName: string) => {
+    if (isQuotaExceeded) return;
     setPromptModal({
       isOpen: true,
       title: 'Rename Destination',
@@ -821,6 +1029,7 @@ export default function AdminDashboard() {
   };
 
   const handleEditDestCoords = (id: string, currentLat: number, currentLng: number) => {
+    if (isQuotaExceeded) return;
     setPromptModal({
       isOpen: true,
       title: 'Edit Destination Coordinates',
@@ -847,6 +1056,7 @@ export default function AdminDashboard() {
   };
 
   const handleVehicleUpdate = async (id: string, vehicle: string) => {
+    if (isQuotaExceeded) return;
     if (vehicle !== 'Pending Assignment') {
       const reg = registrations.find(r => r.id === id);
       if (reg) {
@@ -873,34 +1083,17 @@ export default function AdminDashboard() {
     }
   };
 
-  const getAutoAssignmentForReg = (reg: Registration, currentPoint?: string) => {
+  const getAutoAssignmentForReg = (reg: Registration, _currentPoint?: string) => {
     let autoVehicle = reg.vehicleAssigned || 'Pending Assignment';
     let autoDriverName = reg.driverName || 'No Driver';
     let autoDriverPhone = reg.driverPhone || '';
     let autoDriverId = reg.driverId || null;
 
-    const pointName = currentPoint || reg.pickupPoint;
-
-    // 1. Check for Pickup Point Default Driver
-    const point = pickupPoints.find(p => p.name === pointName);
-    const effectiveDefaultDriverId = point?.destinationDefaults?.[reg.destination] || point?.defaultDriverId;
-    
-    if (effectiveDefaultDriverId) {
-      const d = drivers.find(drv => drv.id === effectiveDefaultDriverId);
-      if (d && d.status === 'active') { // Prefer active
-        autoDriverName = d.name;
-        autoDriverPhone = d.phone;
-        autoDriverId = d.id!;
-        if (d.assignedVehicleId) {
-          const v = vehicles.find(veh => veh.id === d.assignedVehicleId);
-          if (v) autoVehicle = `${v.plateNumber} (${v.type})`;
-        }
-        return { autoVehicle, autoDriverName, autoDriverPhone, autoDriverId };
-      }
-    }
-
-    // 2. Check for Driver Route Specialist
-    const specialist = drivers.find(d => d.assignedDestination === reg.destination && d.status === 'active');
+    // 1. Check for Driver Route Specialist (Destination Based)
+    const specialist = drivers.find(d => 
+      (d.assignedDestination === reg.destination || (d.assignedDestinations && d.assignedDestinations.includes(reg.destination))) && 
+      d.status === 'active'
+    );
     if (specialist) {
       autoDriverName = specialist.name;
       autoDriverPhone = specialist.phone;
@@ -916,6 +1109,7 @@ export default function AdminDashboard() {
   };
 
   const handleVerify = async (id: string, pickupTime: string) => {
+    if (isQuotaExceeded) return;
     if (!pickupTime) {
       showAlert('Missing Information', 'กรุณาระบุเวลารถออก (Please specify pickup time)');
       return;
@@ -941,6 +1135,7 @@ export default function AdminDashboard() {
   };
 
   const handleReject = async (id: string) => {
+    if (isQuotaExceeded) return;
     askConfirmation(
       'Reject Registration',
       'คุณแน่ใจหรือไม่ว่าต้องการปฏิเสธคำขอนี้? (Are you sure you want to reject this request?)',
@@ -957,6 +1152,7 @@ export default function AdminDashboard() {
   };
 
   const handlePickupPointUpdate = async (id: string, point: string) => {
+    if (isQuotaExceeded) return;
     const reg = registrations.find(r => r.id === id);
     if (!reg) return;
 
@@ -977,6 +1173,7 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteRegistration = async (id: string) => {
+    if (isQuotaExceeded) return;
     askConfirmation(
       'Delete Registration',
       'คุณแน่ใจหรือไม่ว่าต้องการลบข้อมูลการเดินทางนี้? (Are you sure you want to delete this trip record?)',
@@ -992,6 +1189,7 @@ export default function AdminDashboard() {
   };
 
   const handleStatusUpdate = async (id: string, status: string) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(firestoreDoc(db, 'registrations', id), { status });
     } catch (err) {
@@ -1000,6 +1198,7 @@ export default function AdminDashboard() {
   };
 
   const handleDestinationUpdate = async (id: string, destination: string) => {
+    if (isQuotaExceeded) return;
     const reg = registrations.find(r => r.id === id);
     if (!reg) return;
 
@@ -1020,6 +1219,7 @@ export default function AdminDashboard() {
   };
 
   const handleDriverUpdate = async (id: string, field: 'driverName' | 'driverPhone' | 'delayMessage', value: string) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(firestoreDoc(db, 'registrations', id), { [field]: value });
     } catch (err) {
@@ -1028,6 +1228,7 @@ export default function AdminDashboard() {
   };
 
   const handleDriverSelect = async (id: string, driverId: string) => {
+    if (isQuotaExceeded) return;
     if (!driverId) {
       try {
         await updateDoc(firestoreDoc(db, 'registrations', id), { 
@@ -1066,6 +1267,7 @@ export default function AdminDashboard() {
   };
 
   const handleGroupDriverUpdate = async (point: string, destination: string, driverId: string) => {
+    if (isQuotaExceeded) return;
     const driver = drivers.find(d => d.id === driverId);
     if (!driver) return;
     
@@ -1096,6 +1298,7 @@ export default function AdminDashboard() {
   };
 
   const handlePointDriverUpdate = async (pointName: string, driverId: string) => {
+    if (isQuotaExceeded) return;
     const driver = drivers.find(d => d.id === driverId);
     if (!driver) return;
     
@@ -1117,6 +1320,7 @@ export default function AdminDashboard() {
   };
 
   const handleDestinationDriverUpdate = async (destName: string, driverId: string) => {
+    if (isQuotaExceeded) return;
     const driver = drivers.find(d => d.id === driverId);
     if (!driver) return;
     
@@ -1138,7 +1342,7 @@ export default function AdminDashboard() {
   };
 
   const handleDailyDriverUpdate = async (driverId: string) => {
-    if (!driverId) return;
+    if (isQuotaExceeded || !driverId) return;
     const driver = drivers.find(d => d.id === driverId);
     if (!driver) return;
 
@@ -1166,6 +1370,7 @@ export default function AdminDashboard() {
   };
 
   const handleAutoAssignAll = async () => {
+    if (isQuotaExceeded) return;
     const pendingRegs = filteredRegs.filter(r => !r.driverId && (r.status === 'pending' || r.status === 'verified'));
     if (pendingRegs.length === 0) {
       showAlert("No Pending Tickets", "There are no pending tickets today that need auto-assignment.");
@@ -1208,6 +1413,7 @@ export default function AdminDashboard() {
   };
 
   const handleApproveApplication = async (app: DriverApplication) => {
+    if (isQuotaExceeded) return;
     try {
       const now = new Date();
       const expiryDate = addYears(now, 1);
@@ -1253,6 +1459,7 @@ export default function AdminDashboard() {
   };
 
   const handleRejectApplication = async (app: DriverApplication) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(firestoreDoc(db, 'driverApplications', app.id!), {
         status: 'rejected'
@@ -1268,6 +1475,7 @@ export default function AdminDashboard() {
 
   const handleAddDriver = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isQuotaExceeded) return;
     if (!newDriver.name || !newDriver.phone || !newDriver.email) {
       showAlert('Invalid Input', 'Please enter name, phone number, and gmail address.');
       return;
@@ -1303,6 +1511,7 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteDriver = async (id: string) => {
+    if (isQuotaExceeded) return;
     askConfirmation(
       'Delete Driver',
       'Are you sure you want to delete this driver? This action cannot be undone.',
@@ -1319,6 +1528,7 @@ export default function AdminDashboard() {
 
   const handleAddVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isQuotaExceeded) return;
     const capacity = parseInt(newVehicle.capacity || "0");
     if (!newVehicle.plateNumber || !newVehicle.type || isNaN(capacity)) {
       showAlert('Invalid Input', 'Please enter valid vehicle details.');
@@ -1339,6 +1549,7 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteVehicle = async (id: string) => {
+    if (isQuotaExceeded) return;
     askConfirmation(
       'Delete Vehicle',
       'Are you sure you want to delete this vehicle? This action cannot be undone.',
@@ -1354,7 +1565,7 @@ export default function AdminDashboard() {
   };
 
   const handleQuickConfirm = async (reg: Registration) => {
-    if (!reg.id) return;
+    if (isQuotaExceeded || !reg.id) return;
     const timeToUse = localTimes[reg.id] || reg.pickupTime;
     if (!reg.pickupPoint || reg.pickupPoint === 'Pending Admin Assignment') {
       showAlert('Missing Information', 'กรุณาระบุจุดรับก่อนยืนยัน (Please specify pickup point before confirming)');
@@ -1381,6 +1592,7 @@ export default function AdminDashboard() {
   };
 
   const handleReplyMessage = async (id: string) => {
+    if (isQuotaExceeded) return;
     setPromptModal({
       isOpen: true,
       title: 'Reply to Passenger',
@@ -1402,6 +1614,7 @@ export default function AdminDashboard() {
   };
 
   const handleDelete = async (id: string) => {
+    if (isQuotaExceeded) return;
     askConfirmation(
       'Delete Registration',
       'คุณแน่ใจหรือไม่ว่าต้องการลบข้อมูลการจองนี้? (Are you sure you want to delete this registration?)',
@@ -1415,7 +1628,187 @@ export default function AdminDashboard() {
     );
   };
 
+  const handleClearCompletedRegistrations = async () => {
+    if (isQuotaExceeded) return;
+    askConfirmation(
+      'Clear Completed Records',
+      'This will delete ALL records with "completed" or "rejected" status. This helps clear the view but keeps pending/scheduled trips. Continue?',
+      async () => {
+        try {
+          setLoading(true);
+          let totalDeleted = 0;
+          let hasMore = true;
+
+          while (hasMore) {
+            const q = query(
+              collection(db, 'registrations'),
+              where('status', 'in', ['completed', 'rejected']),
+              limit(500)
+            );
+            const snap = await getDocs(q);
+            if (snap.empty) {
+              hasMore = false;
+              break;
+            }
+
+            const batch = writeBatch(db);
+            snap.docs.forEach(d => batch.delete(d.ref));
+            await batch.commit();
+            totalDeleted += snap.size;
+
+            if (snap.size < 500) hasMore = false;
+          }
+
+          setLoading(false);
+          if (totalDeleted === 0) {
+            showAlert('No Data', 'No completed or rejected records found.');
+          } else {
+            showAlert('Success', `Deleted ${totalDeleted} completed/rejected records.`);
+            logAction('Manual Cleanup', 'registrations', `Deleted ${totalDeleted} completed/rejected records`);
+          }
+        } catch (err) {
+          setLoading(false);
+          handleFirestoreError(err, OperationType.DELETE, 'registrations');
+        }
+      }
+    );
+  };
+
+  const handleResetAllAssignments = async () => {
+    if (isQuotaExceeded) return;
+    askConfirmation(
+      'Reset All Assignments',
+      'This will remove assigned drivers and vehicles from ALL pending and verified tickets. Continue?',
+      async () => {
+        try {
+          setLoading(true);
+          const q = query(
+            collection(db, 'registrations'),
+            where('status', 'in', ['pending', 'verified', 'acknowledged', 'assigned'])
+          );
+          const snap = await getDocs(q);
+          
+          if (snap.empty) {
+            setLoading(false);
+            showAlert('Done', 'No active assignments found to reset.');
+            return;
+          }
+
+          const batch = writeBatch(db);
+          snap.docs.forEach(d => {
+            batch.update(d.ref, {
+              driverId: null,
+              driverName: null,
+              driverPhone: null,
+              vehicleAssigned: null,
+              updatedAt: serverTimestamp()
+            });
+          });
+          
+          await batch.commit();
+          setLoading(false);
+          showAlert('Reset Complete', `Successfully removed assignments from ${snap.size} tickets.`);
+          logAction('Reset Assignments', 'registrations', `User cleared assignments for all ${snap.size} active tickets`);
+        } catch (err) {
+          setLoading(false);
+          handleFirestoreError(err, OperationType.UPDATE, 'registrations/bulk-reset');
+        }
+      }
+    );
+  };
+
+  const handleClearOldLogs = async () => {
+    if (isQuotaExceeded) return;
+    askConfirmation(
+      'Clear Old Logs',
+      'Clear system logs older than 7 days?',
+      async () => {
+        try {
+          setLoading(true);
+          const sevenDaysAgo = new Date();
+          sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+          
+          let totalDeleted = 0;
+          let hasMore = true;
+
+          while (hasMore) {
+            const q = query(
+              collection(db, 'systemLogs'), 
+              where('timestamp', '<', sevenDaysAgo),
+              limit(500)
+            );
+            const snap = await getDocs(q);
+            if (snap.empty) {
+              hasMore = false;
+              break;
+            }
+
+            const batch = writeBatch(db);
+            snap.docs.forEach(d => batch.delete(d.ref));
+            await batch.commit();
+            totalDeleted += snap.size;
+
+            if (snap.size < 500) hasMore = false;
+          }
+
+          setLoading(false);
+          showAlert('Logs Cleared', `Successfully deleted ${totalDeleted} old logic records.`);
+          logAction('Log Maintenance', 'systemLogs', `Cleaned up ${totalDeleted} old logs`);
+        } catch (err) {
+          setLoading(false);
+          handleFirestoreError(err, OperationType.DELETE, 'systemLogs');
+        }
+      }
+    );
+  };
+
+  const handleWipeAllRegistrations = async () => {
+    if (isQuotaExceeded) return;
+    confirmModal.onConfirm = () => {}; // Reset
+    
+    setConfirmModal({
+      isOpen: true,
+      title: '⚠️ CRITICAL: WIPE ALL DATA',
+      message: 'This will PERMANENTLY DELETE EVERY passenger registration record in the system (Today, Tomorrow, and History). This cannot be undone. Are you absolutely sure?',
+      confirmText: 'YES, DELETE EVERYTHING',
+      onConfirm: async () => {
+        try {
+          setConfirmModal(prev => ({ ...prev, isOpen: false }));
+          setLoading(true);
+          
+          let totalDeleted = 0;
+          let hasMore = true;
+          
+          while (hasMore) {
+            const snap = await getDocs(query(collection(db, 'registrations'), limit(500)));
+            if (snap.empty) {
+              hasMore = false;
+              break;
+            }
+
+            const batch = writeBatch(db);
+            snap.docs.forEach(d => batch.delete(d.ref));
+            await batch.commit();
+            totalDeleted += snap.size;
+            
+            if (snap.size < 500) hasMore = false;
+          }
+
+          setLoading(false);
+          showAlert('System Wiped', `Successfully deleted ${totalDeleted} records. The system is now fresh.`);
+          logAction('System Wipe', 'registrations', `EMERGENCY: User wiped all ${totalDeleted} registration records`);
+        } catch (err) {
+          setLoading(false);
+          handleFirestoreError(err, OperationType.DELETE, 'registrations');
+        }
+      },
+      showCancel: true,
+      type: 'danger'
+    });
+  };
+
   const handleCleanupHistory = async () => {
+    if (isQuotaExceeded) return;
     // 30 days ago
     const dateLimit = new Date();
     dateLimit.setDate(dateLimit.getDate() - 30);
@@ -1470,6 +1863,7 @@ export default function AdminDashboard() {
   };
 
   const handleUpdateUserProfile = async (uid: string, data: Partial<UserProfile>) => {
+    if (isQuotaExceeded) return;
     try {
       await updateDoc(firestoreDoc(db, 'userProfiles', uid), {
         ...data,
@@ -1481,6 +1875,7 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteUser = async (uid: string) => {
+    if (isQuotaExceeded) return;
     try {
       await deleteDoc(firestoreDoc(db, 'userProfiles', uid));
       logAction('Delete User Profile', `userProfiles/${uid}`, `Removed user profile permanently`);
@@ -1496,7 +1891,7 @@ export default function AdminDashboard() {
 
   const handleInviteDriver = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteEmail) return;
+    if (isQuotaExceeded || !inviteEmail) return;
     setIsInviting(true);
     try {
       await setDoc(firestoreDoc(db, 'invitedDrivers', inviteEmail.trim().toLowerCase()), {
@@ -1592,6 +1987,29 @@ export default function AdminDashboard() {
 
   return (
     <div className="w-full max-w-[1800px] mx-auto space-y-6 pb-20 px-6 lg:px-10">
+      {isQuotaExceeded && (
+        <motion.div 
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="p-6 bg-red-600 text-white rounded-3xl flex flex-col md:flex-row items-center gap-6 shadow-2xl shadow-red-200 border-4 border-white/20"
+        >
+          <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center shrink-0 animate-pulse">
+            <AlertCircle className="w-10 h-10" />
+          </div>
+          <div className="flex-1">
+            <h3 className="text-xl font-black uppercase tracking-tight">Database Write Quota Exceeded (โควต้าเต็ม)</h3>
+            <p className="text-sm font-bold text-red-100 mt-1">
+              ปริมาณการใช้งานถึงขีดจำกัดสำหรับวันนี้แล้ว <span className="text-white underline">การ "Clean History" จะไม่ทำงานจนกว่าโควต้าจะรีเซ็ต</span> 
+              ข้อมูลเก่าที่คุณเห็นเป็นเพราะระบบไม่สามารถลบข้อมูลออกจากฐานข้อมูลได้ในขณะนี้
+            </p>
+            <div className="flex flex-wrap gap-2 mt-4 text-[10px] font-black uppercase tracking-widest">
+              <span className="bg-black/20 px-2 py-1 rounded">Read: Available</span>
+              <span className="bg-white/20 px-2 py-1 rounded">Write: Suspended</span>
+              <span className="bg-black/40 px-2 py-1 rounded">Reset: Daily (14:00 Thai Time)</span>
+            </div>
+          </div>
+        </motion.div>
+      )}
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 bg-white p-8 rounded-3xl shadow-sm border border-slate-100">
         <div className="flex items-center gap-4">
           <div className="w-12 h-12 bg-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-indigo-100 shrink-0">
@@ -1894,35 +2312,7 @@ export default function AdminDashboard() {
                       ))}
 
                       {isEditingPoints && (
-                        <div className="space-y-4 pt-2 border-t mt-2">
-                          <div className="space-y-1">
-                            <label className="text-[9px] font-bold text-indigo-600 uppercase">Global Default Driver</label>
-                            <DriverSelector 
-                              drivers={drivers}
-                              selectedDriverId={point.defaultDriverId}
-                              onSelect={(id) => point.id && handleSetDefaultDriver(point.id, id)}
-                              workload={driverWorkload}
-                              placeholder="Set Global Default"
-                            />
-                          </div>
-
-                          <div className="space-y-2">
-                            <label className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Defaults by Destination</label>
-                            {destinations.map(dest => (
-                              <div key={dest.id} className="space-y-1 border-l-2 border-indigo-100 pl-2">
-                                <p className="text-[9px] font-bold text-gray-600">{dest.name}</p>
-                                <DriverSelector 
-                                  drivers={drivers}
-                                  selectedDriverId={point.destinationDefaults?.[dest.name]}
-                                  onSelect={(id) => point.id && handleSetDestinationDefaultDriver(point.id, dest.name, id)}
-                                  workload={driverWorkload}
-                                  placeholder={`No default for ${dest.name}`}
-                                />
-                              </div>
-                            ))}
-                          </div>
-
-                          <div className="flex gap-2 pt-1">
+                        <div className="flex gap-2 pt-1 border-t mt-2">
                             <button 
                               onClick={() => point.id && handleRenamePickupPoint(point.id, point.name)}
                               className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-1 rounded font-black flex-1"
@@ -1936,7 +2326,6 @@ export default function AdminDashboard() {
                               Delete
                             </button>
                           </div>
-                        </div>
                       )}
                       </div>
                     </Popup>
@@ -2079,9 +2468,21 @@ export default function AdminDashboard() {
 
         {/* Detailed List */}
         <div className="lg:col-span-2 space-y-6">
-          <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
-            <ClipboardList className="w-6 h-6 text-indigo-500" /> Passenger List
-          </h3>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <ClipboardList className="w-6 h-6 text-indigo-500" /> Passenger List
+            </h3>
+            <div className="relative flex-1 max-w-sm">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input 
+                type="text"
+                placeholder="Search passenger, driver or id..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-sm transition-all"
+              />
+            </div>
+          </div>
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
             <div 
               ref={tableRef}
@@ -2603,47 +3004,59 @@ export default function AdminDashboard() {
               <table className="w-full text-left">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-100">
-                    <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-wider">Pickup Point</th>
-                    {destinations.map(dest => (
-                      <th key={dest.id} className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-wider min-w-[200px]">
-                        To: {dest.name}
-                      </th>
-                    ))}
+                    <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-wider">Destination Name</th>
+                    <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-wider min-w-[320px]">Designated Specialist (Auto-Assign)</th>
+                    <th className="px-6 py-4 text-xs font-black text-slate-400 uppercase tracking-wider">All Assigned Route Specialists</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-50">
-                  {pickupPoints.map(point => (
-                    <tr key={point.id} className="hover:bg-slate-50/50 transition-colors">
-                      <td className="px-6 py-4">
-                        <div className="flex flex-col">
-                          <span className="font-bold text-slate-900">{point.name}</span>
-                          <span className="text-[10px] text-indigo-500 font-bold uppercase">Pickup Base</span>
-                        </div>
-                      </td>
-                      {destinations.map(dest => (
-                        <td key={dest.id} className="px-6 py-4">
-                          <div className="space-y-1">
-                            <label className="text-[9px] font-black text-slate-400 uppercase block">Assign Default Driver</label>
-                            <DriverSelector 
-                              drivers={drivers}
-                              selectedDriverId={point.destinationDefaults?.[dest.name] || point.defaultDriverId}
-                              onSelect={(id) => point.id && handleSetDestinationDefaultDriver(point.id, dest.name, id)}
-                              workload={driverWorkload}
-                              targetDestination={dest.name}
-                              placeholder="Choose Driver for Route"
-                            />
-                            {point.destinationDefaults?.[dest.name] ? (
-                              <p className="text-[10px] text-emerald-600 font-bold flex items-center gap-1">
-                                <CheckCircle className="w-3 h-3" /> Specific Route Default
-                              </p>
-                            ) : point.defaultDriverId ? (
-                              <p className="text-[10px] text-slate-400 font-medium">Using point general default</p>
-                            ) : null}
+                  {destinations.map(dest => {
+                    const assignedSpecialists = drivers.filter(d => 
+                      (d.assignedDestinations && d.assignedDestinations.includes(dest.name)) || 
+                      d.assignedDestination === dest.name
+                    );
+                    const primarySpecialist = assignedSpecialists[0];
+
+                    return (
+                      <tr key={dest.id} className="hover:bg-slate-50/50 transition-colors">
+                        <td className="px-6 py-4">
+                          <div className="flex flex-col">
+                            <span className="font-bold text-slate-900">{dest.name}</span>
+                            <span className="text-[10px] text-indigo-500 font-bold uppercase tracking-widest">Route Group</span>
                           </div>
                         </td>
-                      ))}
-                    </tr>
-                  ))}
+                        <td className="px-6 py-4">
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-black text-slate-400 uppercase block">Assign Specialist for this Route</label>
+                            <DriverSelector 
+                              drivers={drivers}
+                              selectedDriverId={primarySpecialist?.id || ''}
+                              onSelect={(id) => id && handleToggleDriverDestination(id, dest.name)}
+                              workload={driverWorkload}
+                              targetDestination={dest.name}
+                              placeholder="Choose Specialist"
+                            />
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex flex-wrap gap-2">
+                            {assignedSpecialists.map(specialist => (
+                              <div key={specialist.id} className="inline-flex items-center gap-1.5 px-2 py-1 bg-indigo-50 text-indigo-700 rounded-lg text-[9px] font-black uppercase border border-indigo-100">
+                                <User className="w-3 h-3" />
+                                {specialist.name}
+                                <button 
+                                  onClick={() => specialist.id && handleToggleDriverDestination(specialist.id, dest.name)}
+                                  className="hover:bg-indigo-200 rounded-full p-0.5 transition-colors ml-1"
+                                >
+                                  <X className="w-2.5 h-2.5 text-indigo-400" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2790,7 +3203,8 @@ export default function AdminDashboard() {
                   <tr>
                     <th className="px-6 py-4">Name</th>
                     <th className="px-6 py-4">Phone</th>
-                    <th className="px-6 py-4">Regular Route</th>
+                    <th className="px-6 py-4">Specialist Routes</th>
+                    <th className="px-6 py-4">Vehicle</th>
                     <th className="px-6 py-4">Status / Expiry</th>
                     <th className="px-6 py-4 text-right">Action</th>
                   </tr>
@@ -2834,21 +3248,59 @@ export default function AdminDashboard() {
                           <p className="text-[10px] text-gray-400">{driver.email}</p>
                         </td>
                         <td className="px-6 py-4">
-                          <div className="flex flex-col gap-1">
+                          <div className="flex flex-col gap-2 min-w-[140px]">
                             <select
-                              value={driver.assignedDestination || ''}
-                              onChange={(e) => driver.id && handleSetDriverDestination(driver.id, e.target.value)}
-                              className="text-[10px] font-bold bg-indigo-50 text-indigo-700 border-none rounded-lg py-1 px-2 focus:ring-0 outline-none w-32"
+                              value=""
+                              onChange={(e) => {
+                                if (e.target.value && driver.id) {
+                                  handleToggleDriverDestination(driver.id, e.target.value);
+                                }
+                              }}
+                              className="text-[10px] font-bold bg-indigo-50 text-indigo-700 border-none rounded-lg py-1 px-2 focus:ring-0 outline-none w-full"
                             >
-                              <option value="">No Regular Route</option>
-                              {destinations.map(d => (
+                              <option value="">+ Add More Route</option>
+                              {destinations.filter(d => !(driver.assignedDestinations || []).includes(d.name)).map(d => (
                                 <option key={d.id} value={d.name}>{d.name}</option>
                               ))}
                             </select>
-                            {driver.assignedDestination && (
-                              <span className="text-[9px] text-emerald-600 font-bold flex items-center gap-1">
-                                <CheckCircle className="w-2.5 h-2.5" /> Assigned
-                              </span>
+                            
+                            <div className="flex flex-wrap gap-1 max-w-[180px]">
+                              {(driver.assignedDestinations || (driver.assignedDestination ? [driver.assignedDestination] : [])).map((dest, idx) => (
+                                <span 
+                                  key={idx} 
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded-md text-[9px] font-bold animate-in fade-in zoom-in duration-300"
+                                >
+                                  {dest}
+                                  <button 
+                                    onClick={() => driver.id && handleToggleDriverDestination(driver.id, dest)}
+                                    className="hover:bg-indigo-200 rounded-full p-0.5 transition-colors"
+                                  >
+                                    <X className="w-2 h-2" />
+                                  </button>
+                                </span>
+                              ))}
+                              {(!driver.assignedDestinations || driver.assignedDestinations.length === 0) && !driver.assignedDestination && (
+                                <span className="text-[9px] text-slate-400 italic">No specialist routes</span>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex flex-col gap-1">
+                            <select
+                              value={driver.assignedVehicleId || ''}
+                              onChange={(e) => driver.id && handleSetDriverVehicle(driver.id, e.target.value)}
+                              className="text-[10px] font-bold bg-emerald-50 text-emerald-700 border-none rounded-lg py-1 px-2 focus:ring-0 outline-none w-32"
+                            >
+                              <option value="">No Vehicle</option>
+                              {vehicles.map(v => (
+                                <option key={v.id} value={v.id}>{v.plateNumber} ({v.type})</option>
+                              ))}
+                            </select>
+                            {driver.assignedVehicleId && (
+                                <span className="text-[9px] text-emerald-600 font-bold flex items-center gap-1">
+                                    <ShieldCheck className="w-2.5 h-2.5" /> Logged
+                                </span>
                             )}
                           </div>
                         </td>
@@ -2883,12 +3335,22 @@ export default function AdminDashboard() {
                           </div>
                         </td>
                         <td className="px-6 py-4 text-right">
-                          <button 
-                            onClick={() => driver.id && handleDeleteDriver(driver.id)}
-                            className="p-2 text-gray-300 hover:text-red-500 transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center justify-end gap-2">
+                            <button 
+                              onClick={() => driver.id && handleResetDriverAssignments(driver.id)}
+                              className="p-2 text-gray-300 hover:text-orange-500 hover:bg-orange-50 rounded-lg transition-all"
+                              title="Reset All Tickets for this Driver"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                            </button>
+                            <button 
+                              onClick={() => driver.id && handleDeleteDriver(driver.id)}
+                              className="p-2 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                              title="Delete Driver"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -3237,16 +3699,6 @@ export default function AdminDashboard() {
                         />
                       </div>
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold text-indigo-600 uppercase px-1">Default Driver (Optional)</label>
-                      <DriverSelector 
-                        drivers={drivers}
-                        selectedDriverId={newPoint.defaultDriverId}
-                        onSelect={id => setNewPoint(prev => ({ ...prev, defaultDriverId: id }))}
-                        workload={driverWorkload}
-                        placeholder="Select Default Driver"
-                      />
-                    </div>
                     <button 
                       type="submit"
                       className="w-full py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm hover:bg-indigo-700 transition-colors shadow-md shadow-indigo-100"
@@ -3264,7 +3716,6 @@ export default function AdminDashboard() {
                   <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase sticky top-0 z-10">
                     <tr>
                       <th className="px-6 py-4">Name</th>
-                      <th className="px-6 py-4">Default Driver</th>
                       <th className="px-6 py-4 text-right">Action</th>
                     </tr>
                   </thead>
@@ -3274,16 +3725,6 @@ export default function AdminDashboard() {
                         <td className="px-6 py-4">
                           <p className="font-bold text-gray-900 text-sm">{point.name}</p>
                           <p className="text-[10px] text-gray-400">{point.lat.toFixed(4)}, {point.lng.toFixed(4)}</p>
-                        </td>
-                        <td className="px-6 py-4">
-                          <DriverSelector 
-                            drivers={drivers}
-                            selectedDriverId={point.defaultDriverId}
-                            onSelect={(id) => point.id && handleSetDefaultDriver(point.id, id)}
-                            workload={driverWorkload}
-                            placeholder="No Default"
-                            className="w-32"
-                          />
                         </td>
                         <td className="px-6 py-4 text-right space-x-1">
                           <button 
@@ -3463,40 +3904,58 @@ export default function AdminDashboard() {
                 <div>
                   <h4 className="text-sm font-bold text-red-700">Storage Optimization</h4>
                   <p className="text-xs text-red-600 mt-1">
-                    Delete older records to keep the system fast and avoid storage quota issues.
+                    Delete older records to keep the system fast and avoid storage quota issues. 
+                    <span className="block mt-1 font-bold italic text-red-700">
+                      * หมายเหตุ: ปุ่ม "Clean History" จะลบเฉพาะข้อมูลที่เก่ากว่า 30 วันเท่านั้น ข้อมูล "Today" และ "Tomorrow" จะไม่ถูกลบ
+                    </span>
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-3">
+                  {isQuotaExceeded && (
+                    <div className="w-full p-3 bg-red-100 border border-red-200 rounded-xl text-red-700 text-xs font-bold mb-2 flex items-center gap-2">
+                       <AlertCircle className="w-4 h-4" />
+                       โควต้าเต็ม: ไม่สามารถใช้ปุ่มล้างข้อมูลได้ในขณะนี้ การลบข้อมูลถือเป็นการ "เขียน" ลงฐานข้อมูล (Quota full: Maintenance disabled)
+                    </div>
+                  )}
                   <button
                     onClick={handleCleanupHistory}
-                    className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-red-100 hover:bg-red-700 transition-all"
+                    disabled={isQuotaExceeded}
+                    className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-red-100 hover:bg-red-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-4 h-4" />
                     Clean History (30+ Days)
                   </button>
                   <button
-                    onClick={async () => {
-                      if (!confirm('Are you sure you want to clear system logs older than 7 days?')) return;
-                      try {
-                        const { getDocs, query, collection, where, deleteDoc, doc: firestoreDoc } = await import('firebase/firestore');
-                        const sevenDaysAgo = new Date();
-                        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-                        const q = query(collection(db, 'systemLogs'), where('timestamp', '<', sevenDaysAgo));
-                        const snap = await getDocs(q);
-                        let count = 0;
-                        for (const d of snap.docs) {
-                          await deleteDoc(d.ref);
-                          count++;
-                        }
-                        showAlert("Logs Cleared", `Successfully removed ${count} old system logs.`);
-                      } catch (err) {
-                        handleFirestoreError(err, OperationType.DELETE, 'systemLogs');
-                      }
-                    }}
-                    className="flex items-center gap-2 px-4 py-2 bg-slate-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-slate-100 hover:bg-slate-700 transition-all"
+                    onClick={handleResetAllAssignments}
+                    disabled={isQuotaExceeded}
+                    className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-100 hover:bg-indigo-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Users className="w-4 h-4" />
+                    Unassign All Drivers
+                  </button>
+                  <button
+                    onClick={handleClearCompletedRegistrations}
+                    disabled={isQuotaExceeded}
+                    className="flex items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-amber-100 hover:bg-amber-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <CheckCircle className="w-4 h-4" />
+                    Clear Completed
+                  </button>
+                  <button
+                    onClick={handleWipeAllRegistrations}
+                    disabled={isQuotaExceeded}
+                    className="flex items-center gap-2 px-4 py-2 bg-red-900 text-white rounded-xl font-bold text-sm shadow-lg shadow-red-900/20 hover:bg-black transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <AlertCircle className="w-4 h-4" />
+                    Wipe All Tickets (System Reset)
+                  </button>
+                  <button
+                    disabled={isQuotaExceeded}
+                    onClick={handleClearOldLogs}
+                    className="flex items-center gap-2 px-4 py-2 bg-slate-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-slate-100 hover:bg-slate-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <FileText className="w-4 h-4" />
-                    Clear Logs (7+ Days)
+                    Clear Old Logs
                   </button>
                 </div>
               </div>
