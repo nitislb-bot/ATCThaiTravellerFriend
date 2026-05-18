@@ -128,6 +128,20 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 
 type Tab = 'register' | 'admin' | 'driver' | 'docs';
 
+// Constants for access control
+const SUPER_ADMINS = [
+  "nitislb@gmail.com", 
+  "sirimonsuwanno@gmail.com", 
+  "natnicha.b43@gmail.com",
+  "natnichab43@gmail.com", // Variation without dot
+  "muay280243@gmail.com"
+];
+
+const AUTO_DRIVER_EMAILS = [
+  "woraphat528@gmail.com", 
+  "pumin_fill@hotmail.com"
+];
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('register');
   const [user, setUser] = useState<User | null>(null);
@@ -168,13 +182,6 @@ export default function App() {
   useEffect(() => {
     let unsubscribeProfile: (() => void) | null = null;
     let unsubscribeInvite: (() => void) | null = null;
-    const superAdmins = [
-      "nitislb@gmail.com", 
-      "sirimonsuwanno@gmail.com", 
-      "natnicha.b43@gmail.com", 
-      "muay280243@gmail.com"
-    ];
-    const autoDriverEmails = ["woraphat528@gmail.com", "pumin_fill@hotmail.com"];
 
     const unsubscribeAuth = onIdTokenChanged(auth, async (currentUser) => {
       setUser(currentUser);
@@ -189,10 +196,16 @@ export default function App() {
       }
 
       if (currentUser) {
+        console.log("Auth State Changed: Logged In", {
+          email: currentUser.email,
+          uid: currentUser.uid,
+          emailVerified: currentUser.emailVerified
+        });
         setIsAuthLoading(true);
-        const userEmail = currentUser.email?.toLowerCase() || '';
-        const isSuper = superAdmins.includes(userEmail);
-        const isAutoDriver = autoDriverEmails.includes(userEmail);
+        const userEmail = currentUser.email?.toLowerCase().trim() || '';
+        const isSuper = SUPER_ADMINS.includes(userEmail);
+        console.log("Access Check (SUPER_ADMINS):", { userEmail, isSuper });
+        const isAutoDriver = AUTO_DRIVER_EMAILS.includes(userEmail);
 
         // Fail-safe timeout for auth loading
         const authTimeout = setTimeout(() => {
@@ -416,8 +429,13 @@ export default function App() {
     { id: 'docs', label: 'คู่มือ AppSheet', icon: BookOpen },
   ];
 
-  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com", "muay280243@gmail.com"];
-  const isSuperAdmin = user?.email?.toLowerCase() ? superAdmins.includes(user.email.toLowerCase()) : false;
+  const userEmail = user?.email?.toLowerCase().trim() || '';
+  const isSuperAdmin = userEmail ? SUPER_ADMINS.includes(userEmail) : false;
+  
+  if (user && isSuperAdmin) {
+    console.log("User identified as Super Admin in UI:", userEmail);
+  }
+
   const isAdmin = userProfile?.role === 'admin' || isSuperAdmin;
   const isDriver = (userProfile?.role === 'driver' && userProfile?.approvalStatus === 'approved') || isSuperAdmin;
   const isPendingApproval = userProfile?.approvalStatus === 'pending' && !isSuperAdmin;

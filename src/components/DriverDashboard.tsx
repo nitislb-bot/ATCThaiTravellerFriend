@@ -40,8 +40,8 @@ function ChangeView({ center }: { center: [number, number] }) {
 }
 
 export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExceededProp }: { profile: UserProfile, isQuotaExceeded?: boolean }) {
-  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com", "muay280243@gmail.com"];
-  const isSuperAdmin = auth.currentUser?.email?.toLowerCase() ? superAdmins.includes(auth.currentUser.email.toLowerCase()) : false;
+  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com", "natnichab43@gmail.com", "muay280243@gmail.com"];
+  const isSuperAdmin = auth.currentUser?.email?.toLowerCase() ? superAdmins.includes(auth.currentUser.email.toLowerCase().trim()) : false;
   
   const [selectedViewDriverId, setSelectedViewDriverId] = useState<string | null>(null);
   const effectiveDriverId = selectedViewDriverId || profile.driverId || (isSuperAdmin ? auth.currentUser?.uid : null);
@@ -153,6 +153,8 @@ export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExcee
         ...doc.data()
       })) as PickupPoint[];
       setPickupPoints(data);
+    }, (err) => {
+      console.error('Pickup Points fetch error:', err);
     });
 
     return () => unsubPoints();
@@ -162,6 +164,8 @@ export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExcee
     // Fetch Destinations
     const unsubDests = onSnapshot(collection(db, 'destinations'), (snapshot) => {
       setDestinations(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as DestinationBase[]);
+    }, (err) => {
+      console.error('Destinations fetch error:', err);
     });
     return () => unsubDests();
   }, []);
@@ -169,6 +173,8 @@ export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExcee
   useEffect(() => {
     const unsubVehicles = onSnapshot(collection(db, 'vehicles'), (snapshot) => {
       setVehicles(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Vehicle[]);
+    }, (err) => {
+      console.error('Vehicles fetch error:', err);
     });
     return () => unsubVehicles();
   }, []);

@@ -225,8 +225,8 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
   const [showMap, setShowMap] = useState(true);
   const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings' | 'assignments' | 'users' | 'logs'>('daily');
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(auth.currentUser);
-  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com", "muay280243@gmail.com"];
-  const isSuperAdmin = currentUser?.email?.toLowerCase() ? superAdmins.includes(currentUser.email.toLowerCase()) : false;
+  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com", "natnichab43@gmail.com", "muay280243@gmail.com"];
+  const isSuperAdmin = currentUser?.email?.toLowerCase() ? superAdmins.includes(currentUser.email.toLowerCase().trim()) : false;
   const [isEditingPoints, setIsEditingPoints] = useState(false);
   const [isEditingDestinations, setIsEditingDestinations] = useState(false);
   const [mapCenter, setMapCenter] = useState<[number, number]>([7.0089, 100.4747]);
@@ -504,7 +504,8 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       setRegistrations(data);
       setLoading(false);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'registrations');
+      console.error('Registrations fetch error:', err);
+      // Don't crash for background sync errors
       setLoading(false);
     });
 
@@ -524,7 +525,8 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       })) as PickupPoint[];
       setPickupPoints(data);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'pickupPoints');
+      console.error('Pickup Points fetch error:', err);
+      // Don't crash for background sync errors
     });
 
     // Fetch Drivers
@@ -536,7 +538,8 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       })) as Driver[];
       setDrivers(data);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'drivers');
+      console.error('Drivers fetch error:', err);
+      // Don't crash for background sync errors
     });
 
     // Fetch Vehicles
@@ -548,7 +551,8 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       })) as Vehicle[];
       setVehicles(data);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'vehicles');
+      console.error('Vehicles fetch error:', err);
+      // Don't crash for background sync errors
     });
 
     // Fetch Destinations
@@ -562,7 +566,8 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
         setDestinations(data);
       }
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'destinations');
+      console.error('Destinations fetch error:', err);
+      // Don't crash for background sync errors
     });
 
     // Fetch Driver Locations
@@ -573,7 +578,8 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       })) as unknown as DriverLocation[];
       setDriverLocations(data);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'driverLocations');
+      console.error('Driver Locations fetch error:', err);
+      // Don't crash for background sync errors
     });
 
     // Fetch Driver Applications
@@ -585,7 +591,8 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       })) as DriverApplication[];
       setDriverApplications(data);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'driverApplications');
+      console.error('Driver Applications fetch error:', err);
+      // Don't crash for background sync errors
     });
 
     return () => {
@@ -607,7 +614,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       })) as UserProfile[];
       setUserProfiles(data);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'userProfiles');
+      console.error('User profiles fetch error:', err);
     });
     return () => unsubProfiles();
   }, [currentUser, activeTab]);
@@ -622,7 +629,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       })) as SystemLog[];
       setSystemLogs(data);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'systemLogs');
+      console.error('System logs fetch error:', err);
     });
     return () => unsubLogs();
   }, [currentUser, activeTab]);

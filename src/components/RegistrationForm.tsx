@@ -136,7 +136,7 @@ export default function RegistrationForm({ isQuotaExceeded: isQuotaExceededProp 
       })) as PickupPoint[];
       setPickupPoints(data);
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'pickupPoints');
+      console.error('Pickup points fetch error:', error);
     });
 
     // Fetch Destinations (Public)
@@ -148,21 +148,21 @@ export default function RegistrationForm({ isQuotaExceeded: isQuotaExceededProp 
       })) as DestinationBase[];
       setDestinations(data);
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'destinations');
+      console.error('Destinations fetch error:', error);
     });
 
     // Fetch Drivers (needed for auto-assignment specialists)
     const unsubDrivers = onSnapshot(collection(db, 'drivers'), (snapshot) => {
       setDrivers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Driver[]);
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'drivers');
+      console.error('Drivers fetch error:', error);
     });
 
     // Fetch Vehicles (needed for auto-assignment)
     const unsubVehicles = onSnapshot(collection(db, 'vehicles'), (snapshot) => {
       setVehicles(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Vehicle[]);
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'vehicles');
+      console.error('Vehicles fetch error:', error);
     });
 
     return () => {
@@ -186,10 +186,7 @@ export default function RegistrationForm({ isQuotaExceeded: isQuotaExceededProp 
       })) as unknown as DriverLocation[];
       setDriverLocations(data);
     }, (error) => {
-      // Gracefully handle permission denied for guest users or pending users
-      if (error.code !== 'permission-denied') {
-        handleFirestoreError(error, OperationType.LIST, 'driverLocations');
-      }
+      console.error('Driver locations fetch error:', error);
     });
 
     return () => unsubLocations();
@@ -210,7 +207,7 @@ export default function RegistrationForm({ isQuotaExceeded: isQuotaExceededProp 
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Registration[];
       setMyTickets(data);
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'registrations');
+      console.error('My tickets fetch error:', error);
     });
 
     return () => {

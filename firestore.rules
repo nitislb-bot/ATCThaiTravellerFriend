@@ -35,21 +35,25 @@ service cloud.firestore {
     }
 
     function isAdmin() {
+      let authEmail = request.auth.token.get('email', request.auth.token.email).lower();
       return isAuthenticated() && (
-        request.auth.token.email.lower() == "nitislb@gmail.com" ||
-        request.auth.token.email.lower() == "sirimonsuwanno@gmail.com" ||
-        request.auth.token.email.lower() == "natnicha.b43@gmail.com" ||
-        request.auth.token.email.lower() == "muay280243@gmail.com" ||
-        (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) && getProfile().role == 'admin')
+        authEmail == "nitislb@gmail.com" ||
+        authEmail == "sirimonsuwanno@gmail.com" ||
+        authEmail == "natnicha.b43@gmail.com" ||
+        authEmail == "natnichab43@gmail.com" ||
+        authEmail == "muay280243@gmail.com" ||
+        (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'admin')
       );
     }
 
     function isDriver() {
+      let authEmail = request.auth.token.get('email', '').lower();
       return isAuthenticated() && (
         isAdmin() || (
           exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
-          getProfile().role == 'driver' && 
-          getProfile().approvalStatus == 'approved'
+          get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'driver' && 
+          get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.approvalStatus == 'approved'
         )
       );
     }
@@ -114,7 +118,7 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isValidRegistration(request.resource.data) && request.resource.data.uid == request.auth.uid;
       
       // Only admins can read all, users can read their own, drivers can read assigned
-      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid) || (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.driverId == request.auth.token.email.lower()));
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid) || (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.driverId == request.auth.token.get('email', '').lower()));
       
       // Admins can delete
       allow delete: if isAdmin();
@@ -125,7 +129,7 @@ service cloud.firestore {
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
          request.resource.data.status == 'acknowledged' &&
          isValidRegistration(request.resource.data)) ||
-        (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.driverId == request.auth.token.email.lower()) &&
+        (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.driverId == request.auth.token.get('email', '').lower()) &&
          request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'pickedUpAt', 'completedAt']) &&
          isValidRegistration(request.resource.data));
     }
@@ -150,7 +154,7 @@ service cloud.firestore {
 
     match /driverLocations/{driverId} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && (request.auth.uid == driverId || request.auth.token.email.lower() == driverId.lower());
+      allow write: if isAuthenticated() && (request.auth.uid == driverId || request.auth.token.get('email', '').lower() == driverId.lower());
     }
 
     match /driverApplications/{appId} {
@@ -166,27 +170,27 @@ service cloud.firestore {
     }
 
     match /pickupPoints/{pointId} {
-      allow read: if true;
+      allow get, list: if true;
       allow write: if isAdmin();
     }
 
     match /drivers/{driverId} {
-      allow read: if isAuthenticated();
+      allow get, list: if true;
       allow write: if isAdmin();
     }
 
     match /vehicles/{vehicleId} {
-      allow read: if isAuthenticated();
+      allow get, list: if true;
       allow write: if isAdmin();
     }
 
     match /destinations/{destId} {
-      allow read: if true;
+      allow get, list: if true;
       allow write: if isAdmin();
     }
 
     match /invitedDrivers/{email} {
-      allow read: if isAuthenticated() && (isAdmin() || request.auth.token.email.lower() == email.lower());
+      allow read: if isAuthenticated() && (isAdmin() || request.auth.token.get('email', '').lower() == email.lower());
       allow write: if isAdmin();
     }
 
