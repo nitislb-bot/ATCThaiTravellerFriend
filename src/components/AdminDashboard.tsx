@@ -1601,8 +1601,8 @@ export default function AdminDashboard() {
   }
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto space-y-6 pb-20">
-      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+    <div className="w-full max-w-[1800px] mx-auto space-y-6 pb-20 px-6 lg:px-10">
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 bg-white p-8 rounded-3xl shadow-sm border border-slate-100">
         <div className="flex items-center gap-4">
           <div className="w-12 h-12 bg-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-indigo-100 shrink-0">
             <ShieldCheck className="w-7 h-7" />
@@ -1674,11 +1674,11 @@ export default function AdminDashboard() {
               key={tab.id}
               onClick={() => setActiveTab(tab.id as any)}
               className={cn(
-                "px-3 py-2 rounded-xl text-[11px] font-black uppercase tracking-tight flex items-center gap-2 transition-all",
+                "px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-2 transition-all",
                 activeTab === tab.id ? "bg-indigo-600 text-white shadow-lg shadow-indigo-100" : "text-slate-500 hover:bg-slate-50"
               )}
             >
-              <tab.icon className="w-3.5 h-3.5" />
+              <tab.icon className="w-4 h-4" />
               {tab.label}
             </button>
           ))}
@@ -2037,16 +2037,16 @@ export default function AdminDashboard() {
                       style={{ width: `${Math.min((group.count / getCapacity(group.vehicle)) * 100, 100)}%` }}
                     />
                   </div>
-                  <span className="text-[10px] text-gray-400 font-bold">Max {getCapacity(group.vehicle)}</span>
+                  <span className="text-xs text-gray-400 font-bold">Max {getCapacity(group.vehicle)}</span>
                 </div>
                 <div className="mt-3 flex flex-col gap-2">
-                  <div className="flex items-center justify-between text-[10px] font-bold">
+                  <div className="flex items-center justify-between text-xs font-bold">
                     <div className="flex items-center gap-1 text-gray-500">
-                      <Car className="w-3 h-3" />
+                      <Car className="w-3.5 h-3.5" />
                       <span>{group.vehicle === 'Pending Assignment' ? `Suggest: ${group.count <= 4 ? 'Sedan' : group.count <= 11 ? 'Van' : 'Bus'}` : group.vehicle}</span>
                     </div>
                     <div className="flex items-center gap-1">
-                      <User className="w-3 h-3 text-indigo-500" />
+                      <User className="w-3.5 h-3.5 text-indigo-500" />
                       <span className={cn(
                         group.driver === 'No Driver' ? "text-gray-400" : "text-indigo-600"
                       )}>
@@ -2055,8 +2055,8 @@ export default function AdminDashboard() {
                     </div>
                   </div>
                   {group.driverPhone && (
-                    <div className="flex items-center gap-1 text-[10px] text-gray-400 font-medium">
-                      <Phone className="w-2.5 h-2.5" />
+                    <div className="flex items-center gap-1 text-xs text-gray-400 font-medium">
+                      <Phone className="w-3 h-3" />
                       {group.driverPhone}
                     </div>
                   )}
@@ -2121,22 +2121,22 @@ export default function AdminDashboard() {
                           <div className="flex flex-col border-b border-gray-100 pb-2 mb-1">
                             <div className="flex items-center gap-2">
                               <span className="font-bold text-gray-900">{reg.fullName}</span>
-                              <span className="text-[9px] font-mono bg-indigo-50 text-indigo-600 px-1.5 py-0.5 rounded border border-indigo-100" title="Booking ID">
+                              <span className="text-[10px] font-mono bg-indigo-50 text-indigo-600 px-1.5 py-0.5 rounded border border-indigo-100" title="Booking ID">
                                 #{reg.id?.substring(0, 8).toUpperCase()}
                               </span>
                             </div>
-                            <div className="flex items-center gap-2 text-[10px] text-gray-500">
+                            <div className="flex items-center gap-2 text-xs text-gray-500">
                                <Phone className="w-3 h-3 text-gray-300" />
                                {reg.phoneNumber}
                             </div>
                           </div>
 
                           <div className="flex flex-col gap-2">
-                            <label className="text-[8px] font-black text-gray-400 uppercase tracking-widest pl-1">Pickup Point</label>
+                            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest pl-1">Pickup Point</label>
                             <select 
                               value={reg.pickupPoint}
                               onChange={(e) => reg.id && handlePickupPointUpdate(reg.id, e.target.value)}
-                              className="text-[11px] font-bold border border-gray-200 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 bg-white"
+                              className="text-xs font-bold border border-gray-200 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 bg-white"
                             >
                               <option value="Pending Admin Assignment">Assign Pickup Point</option>
                               {pickupPoints.map(p => (
@@ -2146,11 +2146,11 @@ export default function AdminDashboard() {
                             <div className="flex items-center gap-1.5 pl-1">
                               <MapPin className="w-3.5 h-3.5 text-indigo-500" />
                               <div className="flex flex-col gap-1">
-                                <span className="text-[8px] text-gray-400 font-bold uppercase tracking-widest pl-1">Destination</span>
+                                <span className="text-[10px] text-gray-400 font-bold uppercase tracking-widest pl-1">Destination</span>
                                 <select 
                                   value={reg.destination}
                                   onChange={(e) => reg.id && handleDestinationUpdate(reg.id, e.target.value)}
-                                  className="text-[11px] font-bold border border-gray-200 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-indigo-100 bg-white text-indigo-700"
+                                  className="text-xs font-bold border border-gray-200 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 bg-white text-indigo-700"
                                 >
                                   {destinations.map(d => (
                                     <option key={d.id} value={d.name}>{d.name}</option>
@@ -2161,7 +2161,7 @@ export default function AdminDashboard() {
                           </div>
                           
                           {reg.createdAt && (
-                            <span className="text-[8px] text-gray-400 font-medium italic pl-1">
+                            <span className="text-[10px] text-gray-400 font-medium italic pl-1">
                               Booked: {format(reg.createdAt.toDate(), 'dd MMM HH:mm')}
                             </span>
                           )}
@@ -2229,7 +2229,7 @@ export default function AdminDashboard() {
                             value={reg.status}
                             onChange={(e) => reg.id && handleStatusUpdate(reg.id, e.target.value)}
                             className={cn(
-                              "px-2 py-1 rounded-full text-[10px] font-black uppercase border-none outline-none",
+                              "px-3 py-1.5 rounded-full text-xs font-black uppercase border-none outline-none",
                               reg.status === 'pending' ? "bg-orange-100 text-orange-600" :
                               reg.status === 'verified' ? "bg-indigo-100 text-indigo-600" :
                               reg.status === 'acknowledged' ? "bg-green-100 text-green-600" :
@@ -2317,12 +2317,23 @@ export default function AdminDashboard() {
           className="space-y-6"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
-              <History className="w-6 h-6 text-indigo-500" /> Booking History (Past Records)
-            </h3>
-            <div className="text-xs text-gray-400 font-medium">
-              Showing {historyRegs.length} past bookings
+            <div className="flex flex-col gap-1">
+              <h3 className="text-2xl font-black text-gray-800 flex items-center gap-2">
+                <History className="w-7 h-7 text-indigo-500" /> Booking History
+              </h3>
+              <p className="text-xs text-gray-400 font-medium ml-9">
+                Past traveler records ({historyRegs.length} entries)
+              </p>
             </div>
+            {isSuperAdmin && (
+              <button
+                onClick={handleCleanupHistory}
+                className="flex items-center gap-2 px-6 py-3 bg-red-50 text-red-600 rounded-2xl font-black text-xs hover:bg-red-600 hover:text-white transition-all shadow-sm border border-red-100"
+              >
+                <Trash2 className="w-4 h-4" />
+                Cleanup Records (30+ Days)
+              </button>
+            )}
           </div>
 
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -2330,49 +2341,49 @@ export default function AdminDashboard() {
               <table className="w-full text-left">
                 <thead>
                   <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider bg-gray-50">
-                    <th className="px-6 py-4">Date</th>
-                    <th className="px-6 py-4">Employee</th>
-                    <th className="px-6 py-4">Route</th>
-                    <th className="px-6 py-4">Vehicle</th>
-                    <th className="px-6 py-4">Status</th>
+                    <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Date</th>
+                    <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Employee</th>
+                    <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Route</th>
+                    <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Vehicle</th>
+                    <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50">
                   {historyRegs.map((reg) => (
                     <tr key={reg.id} className="hover:bg-gray-50/50 transition-colors">
-                      <td className="px-6 py-4">
+                      <td className="px-6 py-5">
                         <span className="text-sm font-bold text-gray-900">
                           {new Date(reg.travelDate).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit' })}
                         </span>
                       </td>
-                      <td className="px-6 py-4">
+                      <td className="px-6 py-5">
                         <div className="flex flex-col">
                           <div className="flex items-center gap-2">
-                            <span className="font-bold text-gray-900">{reg.fullName}</span>
-                            <span className="text-[10px] font-mono bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded border border-slate-200" title="Booking ID">
+                            <span className="text-sm font-bold text-gray-900">{reg.fullName}</span>
+                            <span className="text-xs font-mono bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded border border-slate-200" title="Booking ID">
                               #{reg.id?.substring(0, 8).toUpperCase()}
                             </span>
                           </div>
-                          <span className="text-xs text-gray-500">{reg.phoneNumber}</span>
+                          <span className="text-sm text-gray-500">{reg.phoneNumber}</span>
                           {reg.createdAt && (
-                            <span className="text-[9px] text-indigo-400 font-bold mt-1 uppercase tracking-tighter">
+                            <span className="text-xs text-indigo-400 font-bold mt-1 uppercase tracking-tighter">
                               Booked: {format(reg.createdAt.toDate(), 'dd MMM yyyy HH:mm')}
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="px-6 py-4">
+                      <td className="px-6 py-5">
                         <div className="flex flex-col">
-                          <span className="text-xs font-medium text-gray-700">{reg.pickupPoint}</span>
-                          <span className="text-[10px] text-indigo-500 font-bold">→ {reg.destination}</span>
+                          <span className="text-sm font-medium text-gray-700">{reg.pickupPoint}</span>
+                          <span className="text-xs text-indigo-500 font-bold">→ {reg.destination}</span>
                         </div>
                       </td>
-                      <td className="px-6 py-4">
-                        <span className="text-xs text-gray-600">{reg.vehicleAssigned || '-'}</span>
+                      <td className="px-6 py-5">
+                        <span className="text-sm text-gray-600">{reg.vehicleAssigned || '-'}</span>
                       </td>
-                      <td className="px-6 py-4">
+                      <td className="px-6 py-5">
                         <span className={cn(
-                          "px-2 py-1 rounded-full text-[10px] font-black uppercase",
+                          "px-3 py-1 rounded-full text-xs font-black uppercase",
                           reg.status === 'completed' ? "bg-green-100 text-green-600" :
                           reg.status === 'rejected' ? "bg-red-100 text-red-600" :
                           "bg-gray-100 text-gray-500"
@@ -2410,19 +2421,19 @@ export default function AdminDashboard() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-              <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Active Drivers</p>
-              <p className="text-3xl font-black text-indigo-600">
+            <div className="bg-white p-8 rounded-3xl border border-gray-100 shadow-sm">
+              <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-2">Active Drivers</p>
+              <p className="text-4xl font-black text-indigo-600">
                 {drivers.filter(d => filteredRegs.some(r => r.driverName === d.name)).length}
               </p>
             </div>
-            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-              <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Total Passengers</p>
-              <p className="text-3xl font-black text-indigo-600">{filteredRegs.length}</p>
+            <div className="bg-white p-8 rounded-3xl border border-gray-100 shadow-sm">
+              <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-2">Total Passengers</p>
+              <p className="text-4xl font-black text-indigo-600">{filteredRegs.length}</p>
             </div>
-            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-              <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Total Assigned Trips</p>
-              <p className="text-3xl font-black text-indigo-600">
+            <div className="bg-white p-8 rounded-3xl border border-gray-100 shadow-sm">
+              <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-2">Total Assigned Trips</p>
+              <p className="text-4xl font-black text-indigo-600">
                 {drivers.reduce((acc, driver) => {
                   const driverRegs = filteredRegs.filter(r => r.driverName === driver.name);
                   const uniqueTrips = new Set(driverRegs.map(r => `${r.pickupTime}-${r.pickupPoint}-${r.destination}`)).size;

@@ -200,6 +200,7 @@ export default function App() {
           if (unsubscribeProfile) unsubscribeProfile();
           
           unsubscribeProfile = onSnapshot(profileRef, async (profileDoc) => {
+            if (profileDoc.metadata.hasPendingWrites) return;
             if (profileDoc.exists()) {
               const data = profileDoc.data() as UserProfile;
               let needsUpdate = false;
@@ -253,7 +254,7 @@ export default function App() {
                 await setDoc(profileRef, { ...updatedFields, lastActive: serverTimestamp() }, { merge: true });
               } else {
                 const lastActiveVal = data.lastActive?.toDate?.()?.getTime() || 0;
-                if (Date.now() - lastActiveVal > 15 * 60 * 1000) {
+                if (Date.now() - lastActiveVal > 30 * 60 * 1000) {
                   setDoc(profileRef, { lastActive: serverTimestamp() }, { merge: true }).catch(() => {});
                 }
                 setUserProfile(data);
@@ -441,7 +442,7 @@ export default function App() {
       <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
       {/* Header */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-50 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between">
+        <div className="max-w-[1800px] mx-auto px-6 lg:px-10 h-20 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-indigo-200">
               <MapPin className="w-6 h-6" />
@@ -534,7 +535,7 @@ export default function App() {
       </nav>
 
       {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 py-12 flex flex-col items-center">
+      <main className="max-w-[1800px] mx-auto px-6 lg:px-10 py-12 flex flex-col items-center">
         <AnimatePresence mode="wait">
           {activeTab === 'register' && (
             <motion.div

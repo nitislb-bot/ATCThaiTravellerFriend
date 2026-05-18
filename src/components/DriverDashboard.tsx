@@ -222,7 +222,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
 
   const startHeartbeat = () => {
     updateLocation();
-    heartbeatInterval.current = setInterval(updateLocation, 120000); // Every 2 minutes to save write quota
+    heartbeatInterval.current = setInterval(updateLocation, 300000); // Every 5 minutes to save write quota
   };
 
   const stopHeartbeat = () => {
@@ -473,27 +473,27 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
   }
 
   return (
-    <div className="w-full max-w-4xl space-y-6 pb-24">
+    <div className="w-full max-w-[1200px] space-y-6 pb-24">
       {/* Header Card */}
-      <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="w-16 h-16 bg-blue-100 rounded-2xl flex items-center justify-center text-blue-600 shadow-inner">
-            <Navigation className={cn("w-8 h-8", isTripActive && "animate-pulse")} />
+      <div className="bg-white p-8 rounded-[2rem] shadow-sm border border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="flex items-center gap-6">
+          <div className="w-20 h-20 bg-blue-100 rounded-3xl flex items-center justify-center text-blue-600 shadow-inner">
+            <Navigation className={cn("w-10 h-10", isTripActive && "animate-pulse")} />
           </div>
           <div>
-            <h2 className="text-2xl font-black text-slate-900">Driver Dashboard</h2>
-            <div className="flex items-center gap-3">
-              <p className="text-slate-500 font-medium flex items-center gap-2">
-                <span className={cn("w-2 h-2 rounded-full", isTripActive ? "bg-green-500 animate-ping" : "bg-slate-300")} />
+            <h2 className="text-3xl font-black text-slate-900 tracking-tight">Driver Dashboard</h2>
+            <div className="flex items-center gap-4 mt-1">
+              <p className="text-slate-500 font-bold flex items-center gap-2 text-sm">
+                <span className={cn("w-2.5 h-2.5 rounded-full", isTripActive ? "bg-green-500 animate-ping" : "bg-slate-300")} />
                 {isTripActive ? "Trip in Progress" : "Ready for Duty"}
               </p>
               {driverRecord && (
-                <div className="flex items-center gap-2 px-2 py-0.5 bg-slate-50 rounded-full border border-slate-100">
+                <div className="flex items-center gap-2 px-3 py-1 bg-slate-50 rounded-full border border-slate-100">
                   <span className={cn(
-                    "w-1.5 h-1.5 rounded-full",
+                    "w-2 h-2 rounded-full",
                     driverRecord.status === 'active' ? "bg-emerald-500" : "bg-red-500"
                   )} />
-                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                  <span className="text-xs font-black uppercase tracking-widest text-slate-400">
                     {driverRecord.status === 'active' ? 'Active' : 'Inactive'}
                   </span>
                 </div>
@@ -537,10 +537,10 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
                       <div className="p-8 text-center text-slate-400 text-sm italic">No new alerts</div>
                     ) : (
                       notifications.map(n => (
-                        <div key={n.id} className="p-4 border-b border-slate-50 hover:bg-slate-50 transition-colors">
-                          <p className="text-[10px] font-black text-blue-600 uppercase mb-1">{n.taskName}</p>
-                          <p className="text-xs text-slate-700 font-medium">{n.message}</p>
-                          <p className="text-[9px] text-slate-400 mt-2">{format(n.time, 'HH:mm:ss')}</p>
+                        <div key={n.id} className="p-5 border-b border-slate-50 hover:bg-slate-50 transition-colors">
+                          <p className="text-[11px] font-black text-blue-600 uppercase mb-1">{n.taskName}</p>
+                          <p className="text-sm text-slate-700 font-medium">{n.message}</p>
+                          <p className="text-xs text-slate-400 mt-2">{format(n.time, 'HH:mm:ss')}</p>
                         </div>
                       ))
                     )}
