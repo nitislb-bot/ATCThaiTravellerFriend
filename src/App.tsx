@@ -200,82 +200,91 @@ export default function App() {
           if (unsubscribeProfile) unsubscribeProfile();
           
           unsubscribeProfile = onSnapshot(profileRef, async (profileDoc) => {
-            if (profileDoc.metadata.hasPendingWrites) return;
-            if (profileDoc.exists()) {
-              const data = profileDoc.data() as UserProfile;
-              let needsUpdate = false;
-              const updatedFields: Partial<UserProfile> = {};
+            try {
+              if (profileDoc.metadata.hasPendingWrites) return;
+              if (profileDoc.exists()) {
+                const data = profileDoc.data() as UserProfile;
+                let needsUpdate = false;
+                const updatedFields: Partial<UserProfile> = {};
 
-              if (isSuper && (data.role !== 'admin' || data.driverId !== currentUser.uid)) {
-                updatedFields.role = 'admin';
-                updatedFields.approvalStatus = 'approved';
-                updatedFields.driverId = currentUser.uid;
-                if (!data.approvedAt) updatedFields.approvedAt = serverTimestamp();
-                needsUpdate = true;
+                if (isSuper && (data.role !== 'admin' || data.driverId !== currentUser.uid)) {
+                  updatedFields.role = 'admin';
+                  updatedFields.approvalStatus = 'approved';
+                  updatedFields.driverId = currentUser.uid;
+                  if (!data.approvedAt) updatedFields.approvedAt = serverTimestamp();
+                  needsUpdate = true;
 
-                // Ensure super admin is in 'drivers'
-                const driverRef = doc(db, 'drivers', currentUser.uid);
-                getDoc(driverRef).then(snap => {
-                  if (!snap.exists()) {
-                    setDoc(driverRef, {
-                      name: currentUser.displayName || userEmail.split('@')[0],
-                      phone: 'Internal',
-                      status: 'active',
-                      email: userEmail,
-                      addedAt: serverTimestamp()
-                    });
-                  }
-                });
-              } else if ((isInvited || isAutoDriver) && (data.role !== 'driver' || data.driverId !== currentUser.uid)) {
-                updatedFields.role = 'driver';
-                updatedFields.approvalStatus = 'approved';
-                updatedFields.driverId = currentUser.uid;
-                updatedFields.name = inviteData?.name || data.name || currentUser.displayName || userEmail.split('@')[0];
-                updatedFields.phoneNumber = inviteData?.phone || data.phoneNumber;
-                updatedFields.isInvited = true;
-                if (!data.approvedAt) updatedFields.approvedAt = inviteData?.invitedAt || serverTimestamp();
-                needsUpdate = true;
-                
-                const driverRef = doc(db, 'drivers', currentUser.uid);
-                getDoc(driverRef).then(snap => {
-                  if (!snap.exists()) {
-                    setDoc(driverRef, {
-                      name: updatedFields.name,
-                      phone: updatedFields.phoneNumber || 'Internal',
-                      status: 'active',
-                      email: userEmail,
-                      addedAt: serverTimestamp()
-                    }).catch(console.error);
-                  }
-                }).catch(console.error);
-              }
-
-              if (needsUpdate) {
-                await setDoc(profileRef, { ...updatedFields, lastActive: serverTimestamp() }, { merge: true });
-              } else {
-                const lastActiveVal = data.lastActive?.toDate?.()?.getTime() || 0;
-                if (Date.now() - lastActiveVal > 30 * 60 * 1000) {
-                  setDoc(profileRef, { lastActive: serverTimestamp() }, { merge: true }).catch(() => {});
+                  // Ensure super admin is in 'drivers'
+                  const driverRef = doc(db, 'drivers', currentUser.uid);
+                  getDoc(driverRef).then(snap => {
+                    if (!snap.exists()) {
+                      setDoc(driverRef, {
+                        name: currentUser.displayName || userEmail.split('@')[0],
+                        phone: 'Internal',
+                        status: 'active',
+                        email: userEmail,
+                        addedAt: serverTimestamp()
+                      });
+                    }
+                  }).catch(console.error);
+                } else if ((isInvited || isAutoDriver) && (data.role !== 'driver' || data.driverId !== currentUser.uid)) {
+                  updatedFields.role = 'driver';
+                  updatedFields.approvalStatus = 'approved';
+                  updatedFields.driverId = currentUser.uid;
+                  updatedFields.name = inviteData?.name || data.name || currentUser.displayName || userEmail.split('@')[0];
+                  updatedFields.phoneNumber = inviteData?.phone || data.phoneNumber;
+                  updatedFields.isInvited = true;
+                  if (!data.approvedAt) updatedFields.approvedAt = inviteData?.invitedAt || serverTimestamp();
+                  needsUpdate = true;
+                  
+                  const driverRef = doc(db, 'drivers', currentUser.uid);
+                  getDoc(driverRef).then(snap => {
+                    if (!snap.exists()) {
+                      setDoc(driverRef, {
+                        name: updatedFields.name,
+                        phone: updatedFields.phoneNumber || 'Internal',
+                        status: 'active',
+                        email: userEmail,
+                        addedAt: serverTimestamp()
+                      }).catch(console.error);
+                    }
+                  }).catch(console.error);
                 }
-                setUserProfile(data);
-                setIsAuthLoading(false);
+
+                if (needsUpdate) {
+                  await setDoc(profileRef, { ...updatedFields, lastActive: serverTimestamp() }, { merge: true });
+                } else {
+                  const lastActiveVal = data.lastActive?.toDate?.()?.getTime() || 0;
+                  if (Date.now() - lastActiveVal > 4 * 60 * 60 * 1000) {
+                    setDoc(profileRef, { lastActive: serverTimestamp() }, { merge: true }).catch(() => {});
+                  }
+                  setUserProfile(data);
+                  setIsAuthLoading(false);
+                }
+              } else {
+                const newProfile: any = {
+                  uid: currentUser.uid,
+                  email: userEmail,
+                  name: (isInvited ? inviteData?.name : (currentUser.displayName || userEmail.split('@')[0])) || 'User',
+                  role: isSuper ? 'admin' : ((isInvited || isAutoDriver) ? 'driver' : 'user'),
+                  lastActive: serverTimestamp()
+                };
+                if (isSuper || isInvited || isAutoDriver) {
+                  newProfile.approvalStatus = 'approved';
+                  newProfile.driverId = currentUser.uid;
+                  newProfile.approvedAt = serverTimestamp();
+                }
+                if (isInvited || isAutoDriver) newProfile.isInvited = true;
+                if (isInvited && inviteData?.phone) newProfile.phoneNumber = inviteData.phone;
+                
+                await setDoc(profileRef, newProfile);
               }
-            } else {
-              const newProfile: any = {
-                uid: currentUser.uid,
-                email: userEmail,
-                name: (isInvited ? inviteData?.name : (currentUser.displayName || userEmail.split('@')[0])) || 'User',
-                role: isSuper ? 'admin' : ((isInvited || isAutoDriver) ? 'driver' : 'user'),
-              };
-              if (isSuper || isInvited || isAutoDriver) {
-                newProfile.approvalStatus = 'approved';
-                newProfile.driverId = currentUser.uid;
-                newProfile.approvedAt = serverTimestamp();
+            } catch (err: any) {
+              console.error("Internal profile error:", err);
+              setIsAuthLoading(false);
+              if (err?.message?.includes('Quota exceeded') || String(err).includes('resource-exhausted')) {
+                window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { error: String(err) } }));
               }
-              if (isInvited || isAutoDriver) newProfile.isInvited = true;
-              if (isInvited && inviteData?.phone) newProfile.phoneNumber = inviteData.phone;
-              
-              await setDoc(profileRef, newProfile);
             }
           }, (err: any) => {
             console.error("Profile error:", err);

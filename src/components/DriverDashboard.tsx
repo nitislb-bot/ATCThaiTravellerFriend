@@ -222,7 +222,9 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
 
   const startHeartbeat = () => {
     updateLocation();
-    heartbeatInterval.current = setInterval(updateLocation, 300000); // Every 5 minutes to save write quota
+    // Use 5 mins for active trip, 30 mins for idle online status to save write quota
+    const interval = isTripActive ? 300000 : 1800000;
+    heartbeatInterval.current = setInterval(updateLocation, interval);
   };
 
   const stopHeartbeat = () => {

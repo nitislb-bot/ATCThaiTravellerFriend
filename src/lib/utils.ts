@@ -8,6 +8,8 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export async function logAction(action: string, path?: string, details?: string, userName?: string) {
+  // Disabling logs to Firestore to save write quota
+  /*
   try {
     const user = auth.currentUser;
     if (!user) return;
@@ -24,6 +26,7 @@ export async function logAction(action: string, path?: string, details?: string,
   } catch (err) {
     console.error('Logging failed:', err);
   }
+  */
 }
 
 export enum OperationType {

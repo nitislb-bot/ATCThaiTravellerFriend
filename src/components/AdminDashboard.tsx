@@ -509,18 +509,8 @@ export default function AdminDashboard() {
 
     // Fetch Destinations
     const qDestinations = query(collection(db, 'destinations'));
-    const unsubDestinations = onSnapshot(qDestinations, async (snapshot) => {
-      if (snapshot.empty) {
-        // Initialize with default values if empty
-        console.log('Initializing destinations...');
-        for (const dest of DESTINATIONS) {
-          try {
-            await addDoc(collection(db, 'destinations'), dest);
-          } catch (err) {
-            console.error('Error initializing destination:', err);
-          }
-        }
-      } else {
+    const unsubDestinations = onSnapshot(qDestinations, (snapshot) => {
+      if (!snapshot.empty) {
         const data = snapshot.docs.map(doc => ({
           id: doc.id,
           ...doc.data()
