@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
-import { collection, addDoc, serverTimestamp, query, where, onSnapshot, updateDoc, doc, getDoc } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, query, where, onSnapshot, updateDoc, doc, getDoc, orderBy, limit } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { MapPin, Phone, User, CheckCircle2, Loader2, Calendar, Ticket, Clock, AlertCircle, CheckCircle, Map as MapIcon, Share2, Users } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -197,10 +197,15 @@ export default function RegistrationForm() {
       setMyTickets([]);
       return;
     }
-    const q = query(collection(db, 'registrations'), where('uid', '==', currentUser.uid));
+    const q = query(
+      collection(db, 'registrations'), 
+      where('uid', '==', currentUser.uid),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Registration[];
-      setMyTickets(data.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)));
+      setMyTickets(data);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'registrations');
     });
@@ -231,6 +236,18 @@ export default function RegistrationForm() {
     const isLate = travelDateTime - now < twentyFourHoursInMs;
 
     setIsSubmitting(true);
+    
+    // Create a timeout to prevent infinite loading if Firestore retries on quota
+    const submissionTimeout = setTimeout(() => {
+      if (isSubmitting) {
+        setIsSubmitting(false);
+        showAlert(
+          'Submission Taking Longer Than Expected',
+          'การส่งข้อมูลใช้เวลานานเกินไป อาจเกิดจากระบบโควต้าเต็มหรือสัญญาณอินเทอร์เน็ตไม่เสถียร (Submission is slow, possibly due to quota limits or slow connection). หากรอนานเกิน 30 วินาที โปรดรีเฟรชหน้าจอหรือติดต่อฝ่ายขนส่ง (Please refresh or contact admin if this persists.)',
+          'warning'
+        );
+      }
+    }, 15000);
     
     let driverId = null;
     let driverName = null;
@@ -285,6 +302,7 @@ export default function RegistrationForm() {
         createdAt: serverTimestamp()
       });
       
+      clearTimeout(submissionTimeout);
       logAction(isLate ? 'Late Ticket Attempt' : 'New Ticket Registration', 'registrations', `${data.fullName} to ${data.destination} on ${data.travelDate}`, data.fullName);
       
       if (isLate) {
@@ -294,8 +312,16 @@ export default function RegistrationForm() {
         reset();
       }
       setActiveTab('tickets');
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'registrations');
+    } catch (error: any) {
+      if (String(error).includes('resource-exhausted') || error?.code === 'resource-exhausted') {
+        showAlert(
+          'Quota Exceeded / โควต้าเต็ม',
+          'ขณะนี้โควต้าการจองรถของวันนี้เต็มแล้ว (Daily quota limit reached). ระบบจะทำการรีเซ็ตโควต้าในวันพรุ่งนี้เวลา 14:00 น. ขออภัยในความไม่สะดวก หากเร่งด่วนโปรดติดต่อเจ้าหน้าที่ขนส่งโดยตรง (Please contact transport staff directly for urgent cases.)',
+          'danger'
+        );
+      } else {
+        handleFirestoreError(error, OperationType.CREATE, 'registrations');
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -307,8 +333,12 @@ export default function RegistrationForm() {
         status: 'acknowledged'
       });
       logAction('Acknowledge Ticket', `registrations/${ticketId}`, 'Passenger acknowledged travel plan');
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `registrations/${ticketId}`);
+    } catch (error: any) {
+      if (String(error).includes('resource-exhausted') || error?.code === 'resource-exhausted') {
+        showAlert('Quota Limit', 'ไม่สามารถกดยืนยันได้เนื่องจากโควต้าการเขียนข้อมูลของระบบเต็มแล้ว โปรดลองใหม่ภายหลัง (System quota limit reached. Please try again later.)', 'warning');
+      } else {
+        handleFirestoreError(error, OperationType.UPDATE, `registrations/${ticketId}`);
+      }
     }
   };
 
@@ -331,6 +361,12 @@ export default function RegistrationForm() {
         showAlert(
           'Unauthorized Domain',
           `โดเมนนี้ (${window.location.hostname}) ยังไม่ได้รับการอนุญาตใน Firebase Console โปรดเพิ่มโดเมนนี้ในจุด "Authorized domains" ของ Firebase Authentication (This domain is not authorized in Firebase. Please add it to Authorized domains in Firebase Console.)`,
+          'danger'
+        );
+      } else if (errorCode === 'resource-exhausted' || String(error).includes('resource-exhausted')) {
+        showAlert(
+          'Quota Exceeded / โควต้าเต็ม',
+          'ระบบไม่สามารถเข้าสู่ระบบได้ในขณะนี้เนื่องจากจำนวนผู้เข้าใช้งานถึงขีดจำกัดโควต้าฟรีของวันนี้แล้ว โปรดลองอีกครั้งในวันพรุ่งนี้ (Daily free-tier quota reached. Please try again tomorrow.)',
           'danger'
         );
       } else {

@@ -134,6 +134,13 @@ export default function App() {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const handleQuota = () => setIsQuotaExceeded(true);
+    window.addEventListener('firestore-quota-exceeded', handleQuota);
+    return () => window.removeEventListener('firestore-quota-exceeded', handleQuota);
+  }, []);
+
   const [modal, setModal] = useState<{
     isOpen: boolean;
     title: string;
@@ -172,7 +179,6 @@ export default function App() {
     const unsubscribeAuth = onIdTokenChanged(auth, async (currentUser) => {
       setUser(currentUser);
       
-      // Cleanup previous profile and invitation subscriptions if any
       if (unsubscribeProfile) {
         unsubscribeProfile();
         unsubscribeProfile = null;
@@ -188,18 +194,36 @@ export default function App() {
         const isSuper = superAdmins.includes(userEmail);
         const isAutoDriver = autoDriverEmails.includes(userEmail);
 
-        // Track invitation status in REAL-TIME
+        // Fail-safe timeout for auth loading
+        const authTimeout = setTimeout(() => {
+          if (isAuthLoading) {
+            console.warn("Auth profile loading timed out. Entering degraded mode.");
+            setIsAuthLoading(false);
+            // If we have no profile yet, but we are a super admin or auto driver by email, 
+            // construct a temporary profile for better UX while Firestore retries
+            if (!userProfile) {
+              setUserProfile({
+                uid: currentUser.uid,
+                email: userEmail,
+                name: currentUser.displayName || userEmail.split('@')[0] || 'User',
+                role: isSuper ? 'admin' : (isAutoDriver ? 'driver' : 'user'),
+                approvalStatus: (isSuper || isAutoDriver) ? 'approved' : 'pending'
+              } as any);
+            }
+          }
+        }, 8000);
+
+        const profileRef = doc(db, 'userProfiles', currentUser.uid);
         const inviteRef = doc(db, 'invitedDrivers', userEmail);
+
         unsubscribeInvite = onSnapshot(inviteRef, (inviteDoc) => {
           const isInvited = inviteDoc.exists();
           const inviteData = isInvited ? inviteDoc.data() : null;
 
-          // Inside this listener, we update the profile role if needed
-          const profileRef = doc(db, 'userProfiles', currentUser.uid);
-          
           if (unsubscribeProfile) unsubscribeProfile();
           
           unsubscribeProfile = onSnapshot(profileRef, async (profileDoc) => {
+            clearTimeout(authTimeout);
             try {
               if (profileDoc.metadata.hasPendingWrites) return;
               if (profileDoc.exists()) {
@@ -213,20 +237,6 @@ export default function App() {
                   updatedFields.driverId = currentUser.uid;
                   if (!data.approvedAt) updatedFields.approvedAt = serverTimestamp();
                   needsUpdate = true;
-
-                  // Ensure super admin is in 'drivers'
-                  const driverRef = doc(db, 'drivers', currentUser.uid);
-                  getDoc(driverRef).then(snap => {
-                    if (!snap.exists()) {
-                      setDoc(driverRef, {
-                        name: currentUser.displayName || userEmail.split('@')[0],
-                        phone: 'Internal',
-                        status: 'active',
-                        email: userEmail,
-                        addedAt: serverTimestamp()
-                      });
-                    }
-                  }).catch(console.error);
                 } else if ((isInvited || isAutoDriver) && (data.role !== 'driver' || data.driverId !== currentUser.uid)) {
                   updatedFields.role = 'driver';
                   updatedFields.approvalStatus = 'approved';
@@ -236,31 +246,14 @@ export default function App() {
                   updatedFields.isInvited = true;
                   if (!data.approvedAt) updatedFields.approvedAt = inviteData?.invitedAt || serverTimestamp();
                   needsUpdate = true;
-                  
-                  const driverRef = doc(db, 'drivers', currentUser.uid);
-                  getDoc(driverRef).then(snap => {
-                    if (!snap.exists()) {
-                      setDoc(driverRef, {
-                        name: updatedFields.name,
-                        phone: updatedFields.phoneNumber || 'Internal',
-                        status: 'active',
-                        email: userEmail,
-                        addedAt: serverTimestamp()
-                      }).catch(console.error);
-                    }
-                  }).catch(console.error);
                 }
 
                 if (needsUpdate) {
                   await setDoc(profileRef, { ...updatedFields, lastActive: serverTimestamp() }, { merge: true });
-                } else {
-                  const lastActiveVal = data.lastActive?.toDate?.()?.getTime() || 0;
-                  if (Date.now() - lastActiveVal > 4 * 60 * 60 * 1000) {
-                    setDoc(profileRef, { lastActive: serverTimestamp() }, { merge: true }).catch(() => {});
-                  }
-                  setUserProfile(data);
-                  setIsAuthLoading(false);
                 }
+                
+                setUserProfile(data);
+                setIsAuthLoading(false);
               } else {
                 const newProfile: any = {
                   uid: currentUser.uid,
@@ -278,6 +271,8 @@ export default function App() {
                 if (isInvited && inviteData?.phone) newProfile.phoneNumber = inviteData.phone;
                 
                 await setDoc(profileRef, newProfile);
+                setUserProfile(newProfile);
+                setIsAuthLoading(false);
               }
             } catch (err: any) {
               console.error("Internal profile error:", err);
@@ -287,16 +282,23 @@ export default function App() {
               }
             }
           }, (err: any) => {
+            clearTimeout(authTimeout);
             console.error("Profile error:", err);
             setIsAuthLoading(false);
             if (err?.message?.includes('Quota exceeded') || String(err).includes('resource-exhausted')) {
               window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { error: String(err) } }));
             }
           });
-        }, (err) => {
-           console.error("Invitation check error:", err);
-           // If we can't check invites, we might still proceed with profile listener
-           // but isInvited will be false.
+        }, (err: any) => {
+          console.error("Invite list error:", err);
+          if (unsubscribeProfile) unsubscribeProfile();
+          unsubscribeProfile = onSnapshot(profileRef, (pDoc) => {
+             clearTimeout(authTimeout);
+             if (pDoc.exists()) {
+               setUserProfile(pDoc.data() as UserProfile);
+             }
+             setIsAuthLoading(false);
+          });
         });
       } else {
         setUserProfile(null);
@@ -306,8 +308,8 @@ export default function App() {
 
     return () => {
       unsubscribeAuth();
-      if (unsubscribeProfile) unsubscribeProfile();
-      if (unsubscribeInvite) unsubscribeInvite();
+      if (unsubscribeProfile) (unsubscribeProfile as () => void)();
+      if (unsubscribeInvite) (unsubscribeInvite as () => void)();
     };
   }, []);
 
@@ -551,7 +553,28 @@ export default function App() {
 
       {/* Main Content */}
       <main className="max-w-[1800px] mx-auto px-6 lg:px-10 py-8 flex flex-col items-center">
-        {!user && !isAuthLoading && (
+        {isQuotaExceeded && (
+          <motion.div 
+            initial={{ opacity: 0, y: -20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="w-full max-w-4xl mb-8 p-6 bg-red-600 text-white rounded-3xl flex items-center gap-6 shadow-2xl shadow-red-200"
+          >
+            <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center shrink-0">
+              <AlertCircle className="w-10 h-10" />
+            </div>
+            <div>
+              <h3 className="text-xl font-black uppercase tracking-tight">Database Quota Full / ระบบโควต้าเต็ม</h3>
+              <p className="text-sm font-bold text-red-100 mt-1">
+                ขณะนี้ปริมาณการใช้งานถึงขีดจำกัดสำหรับวันนี้แล้ว (Daily Limit Reached). ระบบจะรีเซ็ตในวันพรุ่งนี้เวลา 14:00 น. ขออภัยอย่างสูงหากท่านไม่สามารถบันทึกข้อมูลได้ในขณะนี้
+              </p>
+              <p className="text-xs text-red-200 mt-2 italic font-medium">
+                Limits help ensure free service. Resets in Approx. {24 - new Date().getUTCHours()} hours.
+              </p>
+            </div>
+          </motion.div>
+        )}
+        
+        {!user && !isAuthLoading && !isQuotaExceeded && (
           <motion.div 
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}

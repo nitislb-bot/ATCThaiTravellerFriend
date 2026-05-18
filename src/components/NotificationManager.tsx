@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, orderBy, limit } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Registration } from '../types';
@@ -17,7 +17,12 @@ export default function NotificationManager() {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
       if (!user) return;
 
-      const q = query(collection(db, 'registrations'), where('uid', '==', user.uid));
+      const q = query(
+        collection(db, 'registrations'), 
+        where('uid', '==', user.uid),
+        orderBy('createdAt', 'desc'),
+        limit(20)
+      );
       const unsubscribe = onSnapshot(q, (snapshot) => {
         snapshot.docChanges().forEach((change) => {
           const data = change.doc.data() as Registration;
