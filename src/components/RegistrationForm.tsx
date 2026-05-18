@@ -365,14 +365,14 @@ export default function RegistrationForm() {
     <motion.div 
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
-      className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden border border-gray-100"
+      className="w-full max-w-2xl lg:max-w-5xl bg-white rounded-2xl shadow-2xl overflow-hidden border border-gray-100"
     >
-      <div className="bg-indigo-600 p-8 text-white relative overflow-hidden">
+      <div className="bg-indigo-600 p-8 lg:p-10 text-white relative overflow-hidden">
         <div className="flex flex-col relative z-10">
-          <h1 className="text-3xl font-black tracking-tight leading-none">SBS Transportation support</h1>
-          <p className="text-xs font-bold text-indigo-200 uppercase tracking-widest mt-1">Logistics System</p>
+          <h1 className="text-3xl lg:text-4xl font-black tracking-tight leading-none">SBS Transportation support</h1>
+          <p className="text-xs lg:text-sm font-bold text-indigo-200 uppercase tracking-widest mt-2">Logistics System</p>
         </div>
-        <p className="text-indigo-100 mt-2 relative z-10 text-sm">Employee Transportation Support System</p>
+        <p className="text-indigo-100 mt-2 relative z-10 text-sm lg:text-base opacity-90">Employee Transportation Support System</p>
         <button 
           onClick={async () => {
             try {
@@ -393,157 +393,177 @@ export default function RegistrationForm() {
         <button 
           onClick={() => setActiveTab('form')}
           className={cn(
-            "flex-1 py-4 font-bold text-sm transition-all border-b-2",
+            "flex-1 py-5 font-bold text-sm lg:text-base transition-all border-b-2",
             activeTab === 'form' ? "border-indigo-600 text-indigo-600" : "border-transparent text-gray-400 hover:text-gray-600"
           )}
         >
-          <div className="flex items-center justify-center gap-2">
-            <Calendar className="w-4 h-4" /> จองการเดินทาง (Book)
+          <div className="flex items-center justify-center gap-3">
+            <Calendar className="w-5 h-5" /> จองการเดินทาง (Book Trip)
           </div>
         </button>
         <button 
           onClick={() => setActiveTab('tickets')}
           className={cn(
-            "flex-1 py-4 font-bold text-sm transition-all border-b-2",
+            "flex-1 py-5 font-bold text-sm lg:text-base transition-all border-b-2",
             activeTab === 'tickets' ? "border-indigo-600 text-indigo-600" : "border-transparent text-gray-400 hover:text-gray-600"
           )}
         >
-          <div className="flex items-center justify-center gap-2">
-            <Ticket className="w-4 h-4" /> ตั๋วของฉัน (My Tickets)
+          <div className="flex items-center justify-center gap-3">
+            <Ticket className="w-5 h-5" /> ตั๋วของฉัน (My Tickets)
             {myTickets.filter(t => t.status === 'verified').length > 0 && (
-              <span className="w-2 h-2 bg-red-500 rounded-full animate-pulse" />
+              <span className="w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse" />
             )}
           </div>
         </button>
       </div>
 
       {activeTab === 'form' ? (
-        <form onSubmit={handleSubmit(onSubmit)} className="p-8 space-y-6">
+        <form onSubmit={handleSubmit(onSubmit)} className="p-8 lg:p-12 space-y-8">
         {!currentUser && (
-          <div className="p-4 bg-orange-50 border border-orange-100 rounded-xl flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <AlertCircle className="w-5 h-5 text-orange-500 shrink-0" />
-              <p className="text-xs text-orange-700 font-medium">
-                กรุณาเข้าสู่ระบบเพื่อจองการเดินทางและดูตั๋วของคุณ
-                <br />
-                (Please sign in to book and view your tickets)
-                <br />
-                <span className="text-[10px] opacity-70 font-normal">* หากป๊อปอัพไม่ขึ้น โปรดเปิดแอปในแท็บใหม่ (If popup doesn't appear, please open in new tab)</span>
-              </p>
+          <div className="p-5 bg-orange-50 border border-orange-100 rounded-2xl flex items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <AlertCircle className="w-6 h-6 text-orange-500 shrink-0" />
+              <div className="space-y-1">
+                <p className="text-sm text-orange-800 font-bold">
+                  กรุณาเข้าสู่ระบบ (Sign-in Required)
+                </p>
+                <p className="text-xs text-orange-600 leading-relaxed max-w-md">
+                  โปรดเข้าสู่ระบบเพื่อจองการเดินทางและดูตั๋วของคุณ หากหน้าต่างไม่ปรากฏเนื่องจากป๊อปอัพถูกบล็อก โปรดคลิก [Open in New Tab]
+                </p>
+              </div>
             </div>
             <button 
               type="button"
               onClick={handleLogin}
-              className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 shrink-0"
+              className="px-6 py-2.5 bg-indigo-600 text-white rounded-xl text-sm font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100 shrink-0"
             >
               Sign In
             </button>
           </div>
         )}
-        <div className="space-y-6">
-          {/* Full Name */}
-          <div className="space-y-2">
-            <label className="text-sm font-semibold text-gray-700 flex items-center gap-2">
-              <User className="w-4 h-4" /> ชื่อ-นามสกุล (Full Name)
-            </label>
-            <input
-              {...register('fullName', { required: 'กรุณากรอกชื่อ-นามสกุล' })}
-              className={cn(
-                "w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all",
-                errors.fullName && "border-red-500 bg-red-50"
-              )}
-              placeholder="นายสมชาย ใจดี"
-            />
-            {errors.fullName && <p className="text-xs text-red-500">{errors.fullName.message}</p>}
-          </div>
-
-          {/* Destination & Pickup Point */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-10 gap-y-8">
+          {/* Left Column: Essential Data */}
+          <div className="space-y-8">
             <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700 flex items-center gap-2">
-                <MapPin className="w-4 h-4" /> จุดหมาย (Destination)
+              <label className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                <User className="w-4 h-4 text-indigo-500" /> ชื่อ-นามสกุล (Full Name)
               </label>
-              <select
-                {...register('destination', { required: 'กรุณาเลือกจุดหมาย' })}
-                className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
-              >
-                {(destinations.length > 0 ? destinations : DESTINATIONS).map(dest => (
-                  <option key={dest.name} value={dest.name}>{dest.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-gray-700 flex items-center gap-2">
-                <MapPin className="w-4 h-4" /> จุดรับ (Pickup Point)
-              </label>
-              <select
-                {...register('pickupPoint', { required: 'กรุณาเลือกจุดรับ' })}
+              <input
+                {...register('fullName', { required: 'กรุณากรอกชื่อ-นามสกุล' })}
                 className={cn(
-                  "w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all",
-                  errors.pickupPoint && "border-red-500 bg-red-50"
+                  "w-full px-5 py-4 rounded-xl border border-slate-200 bg-slate-50/50 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all font-medium",
+                  errors.fullName && "border-red-500 bg-red-50"
                 )}
-              >
-                <option value="">เลือกจุดรับ...</option>
-                {pickupPoints.map(point => (
-                  <option key={point.id} value={point.name}>{point.name}</option>
-                ))}
-              </select>
-              {errors.pickupPoint && <p className="text-xs text-red-500">{errors.pickupPoint.message}</p>}
+                placeholder="Ex. Somchai Jaidee"
+              />
+              {errors.fullName && <p className="text-xs text-red-500 font-bold">{errors.fullName.message}</p>}
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                <Phone className="w-4 h-4 text-indigo-500" /> เบอร์โทรศัพท์ (Contact Phone)
+              </label>
+              <input
+                {...register('phoneNumber', { 
+                  required: 'กรุณากรอกเบอร์โทรศัพท์',
+                  pattern: { value: /^[0-9]{10}$/, message: 'เบอร์โทรศัพท์ต้องเป็นตัวเลข 10 หลัก' }
+                })}
+                className={cn(
+                  "w-full px-5 py-4 rounded-xl border border-slate-200 bg-slate-50/50 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all font-medium",
+                  errors.phoneNumber && "border-red-500 bg-red-50"
+                )}
+                placeholder="081XXXXXXX"
+              />
+              {errors.phoneNumber && <p className="text-xs text-red-500 font-bold">{errors.phoneNumber.message}</p>}
+            </div>
+
+            <div className="p-5 bg-indigo-50/50 border border-indigo-100 rounded-2xl space-y-2">
+              <h4 className="text-[10px] font-black text-indigo-600 uppercase tracking-widest flex items-center gap-2">
+                <AlertCircle className="w-3 h-3" /> Booking Guideline
+              </h4>
+              <p className="text-[11px] text-indigo-700 font-semibold leading-relaxed">
+                กรุณาจองล่วงหน้าอย่างน้อย 24 ชม. เพื่อให้เจ้าหน้าที่จัดสายรถได้อย่างมีประสิทธิภาพ (Please book at least 24 hours in advance)
+              </p>
             </div>
           </div>
 
-          {/* Travel Date */}
-          <div className="space-y-2">
-            <label className="text-sm font-semibold text-gray-700 flex items-center gap-2">
-              <Calendar className="w-4 h-4" /> วันที่เดินทาง (Travel Date)
-            </label>
-            <input
-              type="datetime-local"
-              {...register('travelDate', { required: 'กรุณาเลือกวันที่เดินทาง' })}
-              className={cn(
-                "w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all",
-                errors.travelDate && "border-red-500 bg-red-50"
-              )}
-            />
-            {errors.travelDate && <p className="text-xs text-red-500">{errors.travelDate.message}</p>}
-            <p className="text-[10px] text-orange-500 font-medium">* ต้องจองล่วงหน้าอย่างน้อย 24 ชม.</p>
+          {/* Right Column: Route Details */}
+          <div className="space-y-8">
+            <div className="space-y-2">
+              <label className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-indigo-500" /> วันที่และเวลาเดินทาง (Travel Time)
+              </label>
+              <input
+                type="datetime-local"
+                {...register('travelDate', { required: 'กรุณาเลือกวันที่เดินทาง' })}
+                className={cn(
+                  "w-full px-5 py-4 rounded-xl border border-slate-200 bg-slate-50/50 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-black text-indigo-900",
+                  errors.travelDate && "border-red-500 bg-red-50"
+                )}
+              />
+              {errors.travelDate && <p className="text-xs text-red-500 font-bold">{errors.travelDate.message}</p>}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-indigo-500" /> จุดรับ (Pickup)
+                </label>
+                <select
+                  {...register('pickupPoint', { required: 'กรุณาเลือกจุดรับ' })}
+                  className={cn(
+                    "w-full px-4 py-4 rounded-xl border border-slate-200 bg-slate-50/50 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-bold",
+                    errors.pickupPoint && "border-red-500 bg-red-50"
+                  )}
+                >
+                  <option value="">เลือกจุดรับ...</option>
+                  {pickupPoints.map(point => (
+                    <option key={point.id} value={point.name}>{point.name}</option>
+                  ))}
+                </select>
+                {errors.pickupPoint && <p className="text-xs text-red-500 font-bold">{errors.pickupPoint.message}</p>}
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                  <MapIcon className="w-4 h-4 text-red-500" /> จุดหมาย (To)
+                </label>
+                <select
+                  {...register('destination', { required: 'กรุณาเลือกจุดหมาย' })}
+                  className="w-full px-4 py-4 rounded-xl border border-slate-200 bg-slate-50/50 focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-bold"
+                >
+                  {(destinations.length > 0 ? destinations : DESTINATIONS).map(dest => (
+                    <option key={dest.name} value={dest.name}>{dest.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+               <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full bg-indigo-600 text-white h-16 rounded-2xl font-black text-lg shadow-xl shadow-indigo-100 hover:bg-indigo-700 hover:-translate-y-0.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-3"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-6 h-6 animate-spin" />
+                    กำลังประมวลผล...
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle className="w-6 h-6" />
+                    ลงทะเบียนจองรถ (Book Transport)
+                  </>
+                )}
+              </button>
+              <p className="text-[10px] text-slate-400 text-center font-bold uppercase tracking-wider">
+                Authorized Personnel Only • Secure 256-bit Connection
+              </p>
+            </div>
           </div>
         </div>
-
-        {/* Phone Number */}
-        <div className="space-y-2">
-          <label className="text-sm font-semibold text-gray-700 flex items-center gap-2">
-            <Phone className="w-4 h-4" /> เบอร์โทรศัพท์
-          </label>
-          <input
-            {...register('phoneNumber', { 
-              required: 'กรุณากรอกเบอร์โทรศัพท์',
-              pattern: { value: /^[0-9]{10}$/, message: 'เบอร์โทรศัพท์ต้องเป็นตัวเลข 10 หลัก' }
-            })}
-            className={cn(
-              "w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all",
-              errors.phoneNumber && "border-red-500 bg-red-50"
-            )}
-            placeholder="0812345678"
-          />
-          {errors.phoneNumber && <p className="text-xs text-red-500">{errors.phoneNumber.message}</p>}
-        </div>
-
-        <div className="p-4 bg-indigo-50 border border-indigo-100 rounded-xl">
-          <p className="text-xs text-indigo-700 font-medium">
-            * กรุณาเลือกจุดรับที่สะดวกที่สุดสำหรับคุณ
-            (Please select the most convenient pickup point for you)
-          </p>
-        </div>
-
-        <button
-          type="submit"
-          disabled={isSubmitting}
-          className="w-full bg-indigo-600 text-white py-4 rounded-xl font-bold text-lg shadow-lg hover:bg-indigo-700 hover:shadow-indigo-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-        >
-          {isSubmitting && <Loader2 className="w-5 h-5 animate-spin" />}
-          {isSubmitting ? 'กำลังส่งข้อมูล...' : 'ลงทะเบียน'}
-        </button>
       </form>
       ) : (
         <div className="p-6 space-y-4">

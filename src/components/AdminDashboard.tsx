@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where, limit } from 'firebase/firestore';
+import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where, limit, getDocs, writeBatch } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication, UserProfile, SystemLog } from '../types';
 import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search, ChevronDown, Sparkles } from 'lucide-react';
@@ -1425,6 +1425,60 @@ export default function AdminDashboard() {
     );
   };
 
+  const handleCleanupHistory = async () => {
+    // 30 days ago
+    const dateLimit = new Date();
+    dateLimit.setDate(dateLimit.getDate() - 30);
+    const dateLimitStr = dateLimit.toISOString().split('T')[0];
+
+    setConfirmModal({
+      isOpen: true,
+      title: 'Cleanup History Data',
+      message: `This will permanently delete all registration records older than ${dateLimitStr} (30 days ago). This helps reduce database usage and improves speed. Are you sure?`,
+      confirmText: 'Delete Old Data',
+      onConfirm: async () => {
+        try {
+          setConfirmModal(prev => ({ ...prev, isOpen: false }));
+          setLoading(true);
+          
+          const qCleanup = query(
+            collection(db, 'registrations'),
+            where('travelDate', '<', dateLimitStr)
+          );
+          
+          const snapshot = await getDocs(qCleanup);
+          
+          if (snapshot.empty) {
+            setLoading(false);
+            showAlert('No Data Found', 'No records found older than 30 days.');
+            return;
+          }
+
+          // Process in batches if there are many records
+          const batches = [];
+          for (let i = 0; i < snapshot.docs.length; i += 500) {
+            const batch = writeBatch(db);
+            snapshot.docs.slice(i, i + 500).forEach((doc) => {
+              batch.delete(doc.ref);
+            });
+            batches.push(batch.commit());
+          }
+          
+          await Promise.all(batches);
+          
+          setLoading(false);
+          showAlert('Cleanup Successful', `Successfully removed ${snapshot.size} records older than 30 days.`);
+          logAction('Database Cleanup', 'registrations', `Deleted ${snapshot.size} records older than ${dateLimitStr}`);
+        } catch (err) {
+          setLoading(false);
+          handleFirestoreError(err, OperationType.DELETE, 'registrations');
+        }
+      },
+      showCancel: true,
+      type: 'danger',
+    });
+  };
+
   const handleUpdateUserProfile = async (uid: string, data: Partial<UserProfile>) => {
     try {
       await updateDoc(firestoreDoc(db, 'userProfiles', uid), {
@@ -1547,188 +1601,130 @@ export default function AdminDashboard() {
   }
 
   return (
-    <div className="w-full max-w-7xl space-y-8 pb-20">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div>
-          <h2 className="text-3xl font-black tracking-tight text-indigo-900 leading-none">SBS Transportation support</h2>
-          <div className="flex items-center gap-2 mt-1">
-            <p className="text-xs font-bold text-indigo-500 uppercase tracking-widest">Logistics System</p>
-            {isSuperAdmin && (
-              <span className="px-2 py-0.5 bg-amber-400 text-amber-900 text-[10px] font-black rounded-full uppercase tracking-tighter">
-                Super Admin
-              </span>
-            )}
+    <div className="w-full max-w-[1600px] mx-auto space-y-6 pb-20">
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+        <div className="flex items-center gap-4">
+          <div className="w-12 h-12 bg-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-indigo-100 shrink-0">
+            <ShieldCheck className="w-7 h-7" />
           </div>
-          <p className="text-gray-500 mt-2">จัดการการเดินทางและจัดสรรยานพาหนะ</p>
-          <div className="flex items-center gap-2 mt-3 bg-indigo-50 px-3 py-1.5 rounded-xl border border-indigo-100 w-fit">
-            <Clock className="w-4 h-4 text-indigo-600 animate-pulse" />
-            <span className="text-sm font-black text-indigo-900 tabular-nums">
-              {format(currentTime, 'EEEE, d MMMM yyyy | HH:mm:ss', { locale: th })}
-            </span>
+          <div>
+            <h2 className="text-2xl font-black tracking-tight text-slate-900 leading-none">Admin Logistics</h2>
+            <div className="flex items-center gap-2 mt-1">
+              <p className="text-[10px] font-bold text-indigo-500 uppercase tracking-widest">Master Management</p>
+              {isSuperAdmin && (
+                <span className="px-2 py-0.5 bg-amber-400 text-amber-900 text-[8px] font-black rounded-full uppercase tracking-tighter">
+                  Super Admin
+                </span>
+              )}
+            </div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+
+        <div className="flex flex-wrap lg:flex-nowrap items-center gap-3">
+          <div className="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-100">
+            <Clock className="w-4 h-4 text-indigo-600" />
+            <span className="text-xs font-black text-slate-700 tabular-nums lowercase">
+              {format(currentTime, 'dd MMM | HH:mm:ss', { locale: th })}
+            </span>
+          </div>
+          
+          <div className="h-8 w-px bg-slate-100 hidden lg:block" />
+
           <button 
             onClick={() => setShowTripSummary(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-100 hover:bg-indigo-700 transition-all"
+            className="flex items-center gap-2 px-4 py-2 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-xl font-bold text-xs transition-all border border-indigo-100"
           >
             <ClipboardList className="w-4 h-4" />
-            <span className="hidden sm:inline">Trip Summary</span>
+            Summary
           </button>
+
           <button 
             onClick={handleDownloadExcel}
-            className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-emerald-100 hover:bg-emerald-700 transition-all"
+            className="flex items-center gap-2 px-4 py-2 text-emerald-600 bg-emerald-50 hover:bg-emerald-100 rounded-xl font-bold text-xs transition-all border border-emerald-100"
             title="Download all data as Excel"
           >
             <Download className="w-4 h-4" />
-            <span className="hidden sm:inline">Export Excel</span>
+            Excel
           </button>
-          <div className="flex bg-white p-1 rounded-xl border border-gray-200">
-            <button 
-              onClick={() => setActiveTab('daily')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'daily' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <ClipboardList className="w-4 h-4" /> Daily
-            </button>
-            <button 
-              onClick={() => setActiveTab('schedules')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'schedules' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <Clock className="w-4 h-4" /> Schedules
-            </button>
-            <button 
-              onClick={() => setActiveTab('tracking')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'tracking' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <Crosshair className="w-4 h-4" /> Tracking
-            </button>
-            <button 
-              onClick={() => setActiveTab('history')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'history' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <History className="w-4 h-4" /> History
-            </button>
-            <button 
-              onClick={() => setActiveTab('drivers')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'drivers' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <Users className="w-4 h-4" /> Drivers
-            </button>
-            <button 
-              onClick={() => setActiveTab('vehicles')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'vehicles' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <Truck className="w-4 h-4" /> Vehicles
-            </button>
-            <button 
-              onClick={() => setActiveTab('users')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'users' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <ShieldCheck className="w-4 h-4" /> Users
-            </button>
-            <button 
-              onClick={() => setActiveTab('logs')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'logs' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <FileText className="w-4 h-4" /> Logs
-            </button>
-            <button 
-              onClick={() => setActiveTab('settings')}
-              className={cn(
-                "px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2",
-                activeTab === 'settings' ? "bg-indigo-600 text-white shadow-sm" : "text-gray-500 hover:text-gray-700"
-              )}
-            >
-              <MapIcon className="w-4 h-4" /> Settings
-            </button>
-          </div>
-          {activeTab === 'daily' && (
-            <>
-              <button 
-                onClick={() => setShowMap(!showMap)}
-                className={cn(
-                  "p-3 rounded-xl border transition-all flex items-center gap-2 font-bold text-sm",
-                  showMap ? "bg-indigo-600 text-white border-indigo-600" : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50"
-                )}
-              >
-                <MapIcon className="w-5 h-5" />
-                {showMap ? 'Hide Map' : 'Show Map'}
-              </button>
-              <div className="flex items-center gap-2 bg-white px-4 py-2 rounded-xl border border-gray-200">
-                <div className="flex items-center gap-2 mr-2 pr-2 border-r border-gray-100">
-                  <input 
-                    type="checkbox" 
-                    id="showAll" 
-                    checked={showAllDates}
-                    onChange={(e) => setShowAllDates(e.target.checked)}
-                    className="w-4 h-4 text-indigo-600 rounded border-gray-300 focus:ring-indigo-500"
-                  />
-                  <label htmlFor="showAll" className="text-xs font-bold text-gray-500 cursor-pointer">All Dates</label>
-                </div>
-                <Calendar className="w-4 h-4 text-gray-400" />
-                <input 
-                  type="date" 
-                  value={selectedDate}
-                  onChange={(e) => {
-                    setSelectedDate(e.target.value);
-                    setShowAllDates(false);
-                  }}
-                  className="border-none focus:ring-0 outline-none text-sm font-medium"
-                />
-              </div>
 
-              <div className="flex items-center gap-2 bg-white px-4 py-2 rounded-xl border border-gray-200">
-                <User className="w-4 h-4 text-gray-400" />
-                <DriverSelector 
-                  drivers={drivers}
-                  onSelect={handleDailyDriverUpdate}
-                  workload={driverWorkload}
-                  placeholder="Assign Driver to All"
-                  className="min-w-[150px]"
-                />
-              </div>
-
-              <button
-                onClick={handleAutoAssignAll}
-                className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-xl font-bold text-xs hover:bg-indigo-700 transition-all shadow-sm shadow-indigo-100"
-                title="Automatically assign drivers and vehicles to all pending requests based on Fleet Settings"
-              >
-                <Sparkles className="w-4 h-4" />
-                Auto-Assign Fleet
-              </button>
-            </>
-          )}
           <button 
             onClick={handleLogout}
-            className="p-3 bg-white border border-gray-200 rounded-xl text-gray-600 hover:bg-gray-50 transition-colors"
+            className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-all"
+            title="Log Out"
           >
             <LogOut className="w-5 h-5" />
           </button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-2 rounded-2xl shadow-sm border border-slate-100 sticky top-24 z-40">
+        <div className="flex flex-wrap gap-1">
+          {[
+            { id: 'daily', label: 'Daily', icon: ClipboardList },
+            { id: 'schedules', label: 'Schedules', icon: Clock },
+            { id: 'tracking', label: 'Tracking', icon: Crosshair },
+            { id: 'history', label: 'History', icon: History },
+            { id: 'drivers', label: 'Drivers', icon: Users },
+            { id: 'vehicles', label: 'Vehicles', icon: Truck },
+            { id: 'users', label: 'Users', icon: ShieldCheck },
+            { id: 'logs', label: 'Logs', icon: FileText },
+            { id: 'settings', label: 'Settings', icon: MapIcon },
+          ].map((tab) => (
+            <button 
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as any)}
+              className={cn(
+                "px-3 py-2 rounded-xl text-[11px] font-black uppercase tracking-tight flex items-center gap-2 transition-all",
+                activeTab === tab.id ? "bg-indigo-600 text-white shadow-lg shadow-indigo-100" : "text-slate-500 hover:bg-slate-50"
+              )}
+            >
+              <tab.icon className="w-3.5 h-3.5" />
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {activeTab === 'daily' && (
+          <div className="flex items-center gap-2 pr-2">
+            <button 
+              onClick={() => setShowMap(!showMap)}
+              className={cn(
+                "p-2 rounded-xl border transition-all flex items-center gap-2 font-bold text-xs",
+                showMap ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+              )}
+            >
+              <MapIcon className="w-4 h-4" />
+              {showMap ? 'Hide Map' : 'Show Map'}
+            </button>
+            <div className="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
+              <input 
+                type="checkbox" 
+                id="showAll" 
+                checked={showAllDates}
+                onChange={(e) => setShowAllDates(e.target.checked)}
+                className="w-3.5 h-3.5 text-indigo-600 rounded border-gray-300 focus:ring-indigo-500"
+              />
+              <label htmlFor="showAll" className="text-[10px] font-black text-slate-500 cursor-pointer">ALL</label>
+              <div className="h-4 w-px bg-slate-200 mx-1" />
+              <input 
+                type="date" 
+                value={selectedDate}
+                onChange={(e) => {
+                  setSelectedDate(e.target.value);
+                  setShowAllDates(false);
+                }}
+                className="bg-transparent border-none focus:ring-0 outline-none text-[11px] font-black text-indigo-900"
+              />
+            </div>
+            <button
+                onClick={handleAutoAssignAll}
+                className="flex items-center gap-2 bg-amber-400 text-amber-900 px-3 py-2 rounded-xl font-black text-[11px] uppercase hover:bg-amber-500 transition-all shadow-sm"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Auto-Fleet
+              </button>
+          </div>
+        )}
       </div>
 
       {activeTab === 'daily' ? (
@@ -1964,10 +1960,13 @@ export default function AdminDashboard() {
         )}
       </AnimatePresence>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
-          <p className="text-[10px] text-gray-400 font-bold uppercase mb-1">Total Bookings</p>
-          <p className="text-2xl font-black text-indigo-600">{filteredRegs.length}</p>
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
+          <p className="text-[9px] text-slate-400 font-black uppercase tracking-tighter mb-1">TOTAL</p>
+          <div className="flex items-baseline gap-1">
+            <p className="text-xl font-black text-indigo-600">{filteredRegs.length}</p>
+            <span className="text-[8px] font-bold text-slate-300">Book</span>
+          </div>
         </div>
         
         {Object.entries(destinationStats).map(([dest, count]) => {
@@ -1976,27 +1975,29 @@ export default function AdminDashboard() {
           const colorClass = isHIB ? 'text-blue-600' : isSIB ? 'text-emerald-600' : 'text-purple-600';
           
           return (
-            <div key={dest} className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
-              <p className="text-[10px] text-gray-400 font-bold uppercase mb-1 truncate" title={dest}>{dest}</p>
+            <div key={dest} className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
+              <p className="text-[9px] text-slate-400 font-black uppercase tracking-tighter mb-1 truncate" title={dest}>{dest}</p>
               <div className="flex items-baseline gap-1">
-                <p className={cn("text-2xl font-black", colorClass)}>{count}</p>
-                <span className="text-[10px] font-bold text-gray-300">Pax</span>
+                <p className={cn("text-xl font-black", colorClass)}>{count}</p>
+                <span className="text-[8px] font-bold text-slate-300">Pax</span>
               </div>
             </div>
           );
         })}
 
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
-          <p className="text-[10px] text-gray-400 font-bold uppercase mb-1">Pending / Verified</p>
-          <div className="flex items-baseline gap-2">
-            <p className="text-2xl font-black text-orange-500">{filteredRegs.filter(r => r.status === 'pending').length}</p>
-            <span className="text-gray-300">/</span>
-            <p className="text-lg font-bold text-indigo-500">{filteredRegs.filter(r => r.status === 'verified').length}</p>
+        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
+          <p className="text-[9px] text-slate-400 font-black uppercase tracking-tighter mb-1">PENDING</p>
+          <div className="flex items-baseline gap-1">
+            <p className="text-xl font-black text-orange-500">{filteredRegs.filter(r => r.status === 'pending').length}</p>
+            <span className="text-[8px] font-bold text-slate-300">New</span>
           </div>
         </div>
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
-          <p className="text-[10px] text-gray-400 font-bold uppercase mb-1">Acknowledged</p>
-          <p className="text-2xl font-black text-green-600">{filteredRegs.filter(r => r.status === 'acknowledged').length}</p>
+        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
+          <p className="text-[9px] text-slate-400 font-black uppercase tracking-tighter mb-1">DONE</p>
+          <div className="flex items-baseline gap-1">
+            <p className="text-xl font-black text-green-600">{filteredRegs.filter(r => r.status === 'acknowledged').length}</p>
+            <span className="text-[8px] font-bold text-slate-300">Conf</span>
+          </div>
         </div>
       </div>
 
@@ -3450,6 +3451,56 @@ export default function AdminDashboard() {
               </div>
             </div>
           </div>
+          
+          {/* Database Maintenance Section */}
+          {isSuperAdmin && (
+            <div className="space-y-4 pt-6 border-t border-gray-100">
+              <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                <ShieldCheck className="w-6 h-6 text-red-500" /> Database Maintenance
+              </h3>
+              <div className="bg-red-50 p-6 rounded-2xl border border-red-100 space-y-4">
+                <div>
+                  <h4 className="text-sm font-bold text-red-700">Storage Optimization</h4>
+                  <p className="text-xs text-red-600 mt-1">
+                    Delete older records to keep the system fast and avoid storage quota issues.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    onClick={handleCleanupHistory}
+                    className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-red-100 hover:bg-red-700 transition-all"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Clean History (30+ Days)
+                  </button>
+                  <button
+                    onClick={async () => {
+                      if (!confirm('Are you sure you want to clear system logs older than 7 days?')) return;
+                      try {
+                        const { getDocs, query, collection, where, deleteDoc, doc: firestoreDoc } = await import('firebase/firestore');
+                        const sevenDaysAgo = new Date();
+                        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+                        const q = query(collection(db, 'systemLogs'), where('timestamp', '<', sevenDaysAgo));
+                        const snap = await getDocs(q);
+                        let count = 0;
+                        for (const d of snap.docs) {
+                          await deleteDoc(d.ref);
+                          count++;
+                        }
+                        showAlert("Logs Cleared", `Successfully removed ${count} old system logs.`);
+                      } catch (err) {
+                        handleFirestoreError(err, OperationType.DELETE, 'systemLogs');
+                      }
+                    }}
+                    className="flex items-center gap-2 px-4 py-2 bg-slate-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-slate-100 hover:bg-slate-700 transition-all"
+                  >
+                    <FileText className="w-4 h-4" />
+                    Clear Logs (7+ Days)
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </motion.div>
       ) : (
         <div />

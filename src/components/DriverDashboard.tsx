@@ -222,7 +222,7 @@ export default function DriverDashboard({ profile }: { profile: UserProfile }) {
 
   const startHeartbeat = () => {
     updateLocation();
-    heartbeatInterval.current = setInterval(updateLocation, 60000); // Every 1 minute
+    heartbeatInterval.current = setInterval(updateLocation, 120000); // Every 2 minutes to save write quota
   };
 
   const stopHeartbeat = () => {
