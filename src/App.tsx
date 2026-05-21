@@ -139,7 +139,8 @@ const SUPER_ADMINS = [
 
 const AUTO_DRIVER_EMAILS = [
   "woraphat528@gmail.com", 
-  "pumin_fill@hotmail.com"
+  "pumin_fill@hotmail.com",
+  "mnisuwrrnxastawuthi@gmail.com"
 ];
 
 export default function App() {

@@ -143,7 +143,8 @@ service cloud.firestore {
                      (request.resource.data.role == 'driver' && (
                        exists(/databases/$(database)/documents/invitedDrivers/$(request.auth.token.email.lower())) ||
                        request.auth.token.email.lower() == "woraphat528@gmail.com" ||
-                       request.auth.token.email.lower() == "pumin_fill@hotmail.com"
+                       request.auth.token.email.lower() == "pumin_fill@hotmail.com" ||
+                       request.auth.token.email.lower() == "mnisuwrrnxastawuthi@gmail.com"
                      )));
       allow update: if isAdmin() || 
                     (isAuthenticated() && request.auth.uid == uid && 
