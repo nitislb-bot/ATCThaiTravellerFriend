@@ -46,10 +46,6 @@ export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExcee
   const [selectedViewDriverId, setSelectedViewDriverId] = useState<string | null>(null);
   const effectiveDriverId = selectedViewDriverId || profile.driverId || (isSuperAdmin ? auth.currentUser?.uid : null);
   
-  const driverEmails = [auth.currentUser?.email?.toLowerCase()].filter(Boolean) as string[];
-  const driverIds = [effectiveDriverId].filter(Boolean) as string[];
-  const allPossibleIds = Array.from(new Set([...driverIds, ...driverEmails]));
-  
   const [tasks, setTasks] = useState<Registration[]>([]);
   const lastTasksRef = useRef<Record<string, Registration>>({});
   const [notifications, setNotifications] = useState<{id: string, message: string, taskName: string, time: Date}[]>([]);
@@ -63,6 +59,9 @@ export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExcee
   const [activeTab, setActiveTab] = useState<'tasks' | 'tomorrow' | 'calendar' | 'map' | 'profile' | 'fleet'>('tasks');
   const [myApplication, setMyApplication] = useState<DriverApplication | null>(null);
   const [driverRecord, setDriverRecord] = useState<Driver | null>(null);
+  const driverEmails = [auth.currentUser?.email?.toLowerCase()].filter(Boolean) as string[];
+  const driverIds = [effectiveDriverId, driverRecord?.id].filter(Boolean) as string[];
+  const allPossibleIds = React.useMemo(() => Array.from(new Set([...driverIds, ...driverEmails])), [driverIds, driverEmails]);
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [statusReason, setStatusReason] = useState('');
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -142,7 +141,7 @@ export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExcee
     });
 
     return () => unsubscribe();
-  }, [effectiveDriverId]);
+  }, [effectiveDriverId, driverRecord]);
 
   useEffect(() => {
     // Fetch Pickup Points
@@ -191,20 +190,29 @@ export default function DriverDashboard({ profile, isQuotaExceeded: isQuotaExcee
   }, []);
 
   useEffect(() => {
-    if (!auth.currentUser?.email) return;
-    const email = auth.currentUser.email.toLowerCase();
-    const q = query(collection(db, 'drivers'), where('email', '==', email));
+    if (!auth.currentUser?.email && !profile.name) return;
     
-    const unsubscribe = onSnapshot(q, (snapshot) => {
+    const email = auth.currentUser?.email?.toLowerCase();
+    const name = profile.name;
+    
+    const queries = [];
+    if (email) queries.push(query(collection(db, 'drivers'), where('email', '==', email)));
+    if (name) queries.push(query(collection(db, 'drivers'), where('name', '==', name)));
+    
+    // Listen to both email and name matches
+    const unsubscribes = queries.map(q => onSnapshot(q, (snapshot) => {
       if (!snapshot.empty) {
+        // Just take the first one that matches any query for the record, 
+        // but we'll collect all IDs in allPossibleIds logic if we wanted to be even more robust.
+        // For now, setting driverRecord to the most relevant one found.
         setDriverRecord({ id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as Driver);
       }
     }, (err) => {
       handleFirestoreError(err, OperationType.LIST, 'drivers');
-    });
+    }));
     
-    return () => unsubscribe();
-  }, []);
+    return () => unsubscribes.forEach(unsub => unsub());
+  }, [profile.name]);
 
   useEffect(() => {
     if (!isSuperAdmin) return;

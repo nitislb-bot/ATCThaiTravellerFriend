@@ -118,7 +118,13 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isValidRegistration(request.resource.data) && request.resource.data.uid == request.auth.uid;
       
       // Only admins can read all, users can read their own, drivers can read assigned
-      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid) || (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.driverId == request.auth.token.get('email', '').lower()));
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid) || 
+                  (isDriver() && (
+                    resource.data.driverId == request.auth.uid || 
+                    resource.data.driverId == request.auth.token.get('email', '').lower() ||
+                    (resource.data.driverId != null && exists(/databases/$(database)/documents/drivers/$(resource.data.driverId)) && 
+                     get(/databases/$(database)/documents/drivers/$(resource.data.driverId)).data.email.lower() == request.auth.token.get('email', '').lower())
+                  ));
       
       // Admins can delete
       allow delete: if isAdmin();
@@ -129,8 +135,13 @@ service cloud.firestore {
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
          request.resource.data.status == 'acknowledged' &&
          isValidRegistration(request.resource.data)) ||
-        (isDriver() && (resource.data.driverId == request.auth.uid || resource.data.driverId == request.auth.token.get('email', '').lower()) &&
-         request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'pickedUpAt', 'completedAt']) &&
+        (isDriver() && (
+          resource.data.driverId == request.auth.uid || 
+          resource.data.driverId == request.auth.token.get('email', '').lower() ||
+          (resource.data.driverId != null && exists(/databases/$(database)/documents/drivers/$(resource.data.driverId)) && 
+           get(/databases/$(database)/documents/drivers/$(resource.data.driverId)).data.email.lower() == request.auth.token.get('email', '').lower())
+        ) &&
+         request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'pickedUpAt', 'completedAt', 'vehicleAssigned', 'driverName', 'driverPhone', 'driverId']) &&
          isValidRegistration(request.resource.data));
     }
 
