@@ -8,11 +8,12 @@ interface ModalProps {
   onClose: () => void;
   onConfirm?: () => void;
   title: string;
-  message: string;
+  message?: string;
   confirmText?: string;
   cancelText?: string;
   type?: 'danger' | 'info' | 'success' | 'warning';
   showCancel?: boolean;
+  showFooter?: boolean;
   children?: React.ReactNode;
 }
 
@@ -26,6 +27,7 @@ export default function Modal({
   cancelText = 'Cancel',
   type = 'info',
   showCancel = true,
+  showFooter = true,
   children
 }: ModalProps) {
   const icons = {
@@ -57,32 +59,36 @@ export default function Modal({
                 {icons[type]}
                 <h3 className="text-lg font-bold text-slate-900">{title}</h3>
               </div>
-              <p className="text-slate-600 text-sm leading-relaxed mb-8">
-                {message}
-              </p>
+              {message && (
+                <p className="text-slate-600 text-sm leading-relaxed mb-4">
+                  {message}
+                </p>
+              )}
               {children}
-              <div className="flex gap-3 mt-6">
-                {showCancel && (
-                  <button 
-                    onClick={onClose}
-                    className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold text-sm hover:bg-slate-200 transition-colors"
-                  >
-                    {cancelText}
-                  </button>
-                )}
-                <button 
-                  onClick={() => {
-                    if (onConfirm) onConfirm();
-                    onClose();
-                  }}
-                  className={cn(
-                    "flex-1 py-3 text-white rounded-xl font-bold text-sm transition-all shadow-lg",
-                    colors[type]
+              {showFooter && (
+                <div className="flex gap-3 mt-6">
+                  {showCancel && (
+                    <button 
+                      onClick={onClose}
+                      className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold text-sm hover:bg-slate-200 transition-colors"
+                    >
+                      {cancelText}
+                    </button>
                   )}
-                >
-                  {confirmText}
-                </button>
-              </div>
+                  <button 
+                    onClick={() => {
+                      if (onConfirm) onConfirm();
+                      onClose();
+                    }}
+                    className={cn(
+                      "flex-1 py-3 text-white rounded-xl font-bold text-sm transition-all shadow-lg",
+                      colors[type]
+                    )}
+                  >
+                    {confirmText}
+                  </button>
+                </div>
+              )}
             </div>
           </motion.div>
         </div>

@@ -4,3 +4,15 @@ export const DESTINATIONS = [
 ] as const;
 
 export const VEHICLE_TYPES = ['Sedan', 'Van', 'Bus'] as const;
+
+export const PRIMARY_MASTER_ADMIN = "nitislb@gmail.com";
+
+export const SUPER_ADMINS = [
+  "nitislb@gmail.com",
+  "sirimonsuwanno@gmail.com",
+  "natnicha.b43@gmail.com",
+  "natnichab43@gmail.com",
+  "muay280243@gmail.com",
+  "baibua1703@gmail.com"
+];
+

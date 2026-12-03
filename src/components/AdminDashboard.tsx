@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { collection, query, orderBy, onSnapshot, deleteDoc, doc as firestoreDoc, updateDoc, serverTimestamp, where, limit, getDocs, writeBatch } from 'firebase/firestore';
 import { db, auth } from '../firebase';
-import { Registration, PickupPoint, Driver, Vehicle, DestinationBase, DriverLocation, DriverApplication, UserProfile, SystemLog } from '../types';
-import { Trash2, MapPin, Phone, User, Calendar, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search, ChevronDown, Sparkles, X, RotateCcw } from 'lucide-react';
+import { Registration, PickupPoint, Driver, DriverAvailabilitySlot, DriverAvailabilityStatus, Vehicle, DestinationBase, DriverLocation, DriverApplication, UserProfile, SystemLog, AdminDirectoryEntry, AdminLevel } from '../types';
+import { Trash2, MapPin, Phone, User, UserCheck, Calendar, CalendarCheck, Maximize2, Loader2, LogOut, Users, ClipboardList, Car, Map as MapIcon, CheckCircle, XCircle, Clock, AlertCircle, History, Plus, Edit2, Crosshair, Truck, UserPlus, Download, FileText, Share2, Copy, Briefcase, ShieldCheck, Zap, Search, ChevronDown, Sparkles, X, RotateCcw, Radio, MessageSquare, Banknote, Eye, Bell, BellRing, Luggage, Route as RouteIcon, Coffee, KeyRound, Lock, Shield, UserCog, Crown } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { signOut, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { cn, handleFirestoreError, OperationType, logAction } from '../lib/utils';
+import { cn, handleFirestoreError, isQuotaError, isWriteQuotaExceeded, logAction, markWriteQuotaExceeded, OperationType } from '../lib/utils';
+import { buildDriverAvailabilitySlotId, getDriverAvailabilityForDate, getRegDateKey } from '../lib/driverAvailability';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { addDoc, setDoc } from 'firebase/firestore';
@@ -15,6 +16,10 @@ import { th } from 'date-fns/locale';
 import Modal from './Modal';
 import PromptModal from './PromptModal';
 import FleetAssistant from './FleetAssistant';
+import TripChatCostModal from './TripChatCostModal';
+import TripPlanModal, { getTripPlanStatusMeta } from './TripPlanModal';
+import BookingCalendarModal from './BookingCalendarModal';
+import DriverScheduleBoard from './DriverScheduleBoard';
 
 interface DriverSelectorProps {
   drivers: Driver[];
@@ -25,18 +30,53 @@ interface DriverSelectorProps {
   recommendedDriverId?: string;
   targetDestination?: string;
   className?: string;
+  availabilitySlots?: DriverAvailabilitySlot[];
+  ticketDate?: string;
+  userProfiles?: UserProfile[];
 }
 
-function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeholder = "Select Driver", recommendedDriverId, targetDestination, className }: DriverSelectorProps) {
+function DriverSelector({
+  drivers,
+  selectedDriverId,
+  onSelect,
+  workload,
+  placeholder = "Select Driver",
+  recommendedDriverId,
+  targetDestination,
+  className,
+  availabilitySlots = [],
+  ticketDate,
+  userProfiles = [],
+}: DriverSelectorProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
-  
+
+  const dateKey = ticketDate ? getRegDateKey(ticketDate) : '';
   const selectedDriver = drivers.find(d => d.id === selectedDriverId);
-  
-  const filteredDrivers = drivers.filter(d => 
-    d.name.toLowerCase().includes(search.toLowerCase()) || 
-    d.phone.includes(search)
-  );
+
+  const getSlotForDriver = (driver: Driver): DriverAvailabilitySlot | null => {
+    if (!dateKey || availabilitySlots.length === 0) return null;
+    const matchedProfile = userProfiles.find(
+      (u) =>
+        (driver.email && u.email?.toLowerCase() === driver.email.toLowerCase()) ||
+        (driver.id && (u.uid === driver.id || u.driverId === driver.id))
+    );
+    return getDriverAvailabilityForDate(driver, dateKey, availabilitySlots, matchedProfile?.uid);
+  };
+
+  const filteredDrivers = drivers
+    .filter(d =>
+      d.name.toLowerCase().includes(search.toLowerCase()) ||
+      d.phone.includes(search)
+    )
+    .sort((a, b) => {
+      if (!dateKey) return 0;
+      const slotA = getSlotForDriver(a);
+      const slotB = getSlotForDriver(b);
+      const rank = (s: DriverAvailabilitySlot | null) =>
+        s?.status === 'available' ? 0 : !s ? 1 : 2;
+      return rank(slotA) - rank(slotB);
+    });
 
   return (
     <div className={cn("relative", className)}>
@@ -62,7 +102,7 @@ function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeho
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="absolute left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl z-[70] overflow-hidden min-w-[180px]"
+              className="absolute left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl z-[70] overflow-hidden min-w-[210px]"
             >
               <div className="p-2 border-b border-gray-100 bg-gray-50">
                 <div className="relative">
@@ -77,7 +117,7 @@ function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeho
                   />
                 </div>
               </div>
-              <div className="max-h-[200px] overflow-y-auto">
+              <div className="max-h-[220px] overflow-y-auto">
                 <button
                   onClick={() => {
                     onSelect("");
@@ -87,43 +127,58 @@ function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeho
                 >
                   Clear Assignment
                 </button>
-                {filteredDrivers.map(driver => (
-                  <button
-                    key={driver.id}
-                    onClick={() => {
-                      onSelect(driver.id!);
-                      setIsOpen(false);
-                    }}
-                    className={cn(
-                      "w-full text-left px-3 py-2 text-[10px] hover:bg-indigo-50 flex items-center justify-between transition-colors",
-                      selectedDriverId === driver.id && "bg-indigo-50 text-indigo-600 font-bold",
-                      recommendedDriverId === driver.id && "border-l-2 border-amber-400 bg-amber-50/30"
-                    )}
-                  >
-                    <div className="flex flex-col">
-                      <div className="flex items-center gap-1">
-                        <span className="font-bold">{driver.name}</span>
-                        {recommendedDriverId === driver.id && (
-                          <span className="text-[8px] bg-amber-100 text-amber-700 px-1 rounded flex items-center gap-0.5">
-                            <ShieldCheck className="w-2 h-2" /> Recommended
-                          </span>
-                        )}
-                        {targetDestination && driver.assignedDestination === targetDestination && (
-                          <span className="text-[8px] bg-emerald-100 text-emerald-700 px-1 rounded flex items-center gap-0.5">
-                            <MapPin className="w-2 h-2" /> Specialist
-                          </span>
-                        )}
+                {filteredDrivers.map(driver => {
+                  const daySlot = getSlotForDriver(driver);
+                  return (
+                    <button
+                      key={driver.id}
+                      onClick={() => {
+                        onSelect(driver.id!);
+                        setIsOpen(false);
+                      }}
+                      className={cn(
+                        "w-full text-left px-3 py-2 text-[10px] hover:bg-indigo-50 flex items-center justify-between gap-2 transition-colors",
+                        selectedDriverId === driver.id && "bg-indigo-50 text-indigo-600 font-bold",
+                        recommendedDriverId === driver.id && "border-l-2 border-amber-400 bg-amber-50/30"
+                      )}
+                    >
+                      <div className="flex flex-col min-w-0">
+                        <div className="flex items-center flex-wrap gap-1">
+                          <span className="font-bold truncate">{driver.name}</span>
+                          {recommendedDriverId === driver.id && (
+                            <span className="text-[8px] bg-amber-100 text-amber-700 px-1 rounded flex items-center gap-0.5">
+                              <ShieldCheck className="w-2 h-2" /> Recommended
+                            </span>
+                          )}
+                          {targetDestination && driver.assignedDestination === targetDestination && (
+                            <span className="text-[8px] bg-emerald-100 text-emerald-700 px-1 rounded flex items-center gap-0.5">
+                              <MapPin className="w-2 h-2" /> Specialist
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="text-[8px] text-gray-400 tabular-nums">{driver.phone}</span>
+                          {daySlot?.status === 'available' && (
+                            <span className="text-[8px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded">
+                              ว่างรับงาน ATC
+                            </span>
+                          )}
+                          {daySlot?.status === 'busy' && (
+                            <span className="text-[8px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1 rounded">
+                              ไม่ว่าง
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <span className="text-[8px] text-gray-400">{driver.phone}</span>
-                    </div>
-                    <div className={cn(
-                      "px-1.5 py-0.5 rounded-full text-[8px] font-black",
-                      (workload[driver.id!] || 0) > 10 ? "bg-red-100 text-red-600" : "bg-indigo-100 text-indigo-600"
-                    )}>
-                      {workload[driver.id!] || 0} Pax
-                    </div>
-                  </button>
-                ))}
+                      <div className={cn(
+                        "px-1.5 py-0.5 rounded-full text-[8px] font-black shrink-0 tabular-nums",
+                        (workload[driver.id!] || 0) > 10 ? "bg-red-100 text-red-600" : "bg-indigo-100 text-indigo-600"
+                      )}>
+                        {workload[driver.id!] || 0} Pax
+                      </div>
+                    </button>
+                  );
+                })}
                 {filteredDrivers.length === 0 && (
                   <div className="px-3 py-4 text-center text-[10px] text-gray-400">
                     No drivers found
@@ -138,7 +193,240 @@ function DriverSelector({ drivers, selectedDriverId, onSelect, workload, placeho
   );
 }
 
-import { DESTINATIONS, VEHICLE_TYPES } from '../constants';
+interface AdminOption {
+  uid?: string;
+  name: string;
+  email: string;
+  position?: string;
+  adminLevel?: AdminLevel;
+}
+
+interface AdminOwnerSelectorProps {
+  admins: AdminOption[];
+  selectedAdminName?: string | null;
+  selectedAdminEmail?: string | null;
+  currentAdminEmail?: string | null;
+  currentAdminName?: string | null;
+  openWorkload: Record<string, number>;
+  completedWorkload: Record<string, number>;
+  onAssign: (admin: { uid?: string | null; name: string; email?: string | null } | null) => void;
+  className?: string;
+}
+
+function AdminOwnerSelector({
+  admins,
+  selectedAdminName,
+  selectedAdminEmail,
+  currentAdminEmail,
+  currentAdminName,
+  openWorkload,
+  completedWorkload,
+  onAssign,
+  className,
+}: AdminOwnerSelectorProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [customName, setCustomName] = useState('');
+
+  const isOwnedByMe = Boolean(
+    (selectedAdminEmail &&
+      currentAdminEmail &&
+      selectedAdminEmail.toLowerCase() === currentAdminEmail.toLowerCase()) ||
+      (!selectedAdminEmail &&
+        selectedAdminName &&
+        currentAdminName &&
+        selectedAdminName.toLowerCase() === currentAdminName.toLowerCase())
+  );
+
+  const filteredAdmins = admins.filter(
+    (a) =>
+      a.name.toLowerCase().includes(search.toLowerCase()) ||
+      a.email.toLowerCase().includes(search.toLowerCase()) ||
+      (a.position || '').toLowerCase().includes(search.toLowerCase())
+  );
+
+  const handleAssignCustom = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customName.trim();
+    if (!trimmed) return;
+    onAssign({ uid: null, name: trimmed, email: null });
+    setCustomName('');
+    setIsOpen(false);
+  };
+
+  return (
+    <div className={cn('relative', className)}>
+      <button
+        type="button"
+        onClick={() => setIsOpen(!isOpen)}
+        className={cn(
+          'w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 text-[11px] rounded-lg border font-bold transition-all text-left',
+          selectedAdminName
+            ? isOwnedByMe
+              ? 'bg-indigo-50 border-indigo-300 text-indigo-800 hover:bg-indigo-100'
+              : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+            : 'bg-amber-50 border-dashed border-amber-300 text-amber-800 hover:bg-amber-100/70'
+        )}
+      >
+        <span className="flex items-center gap-1.5 min-w-0 truncate">
+          <UserCheck
+            className={cn(
+              'w-3.5 h-3.5 shrink-0',
+              selectedAdminName ? (isOwnedByMe ? 'text-indigo-600' : 'text-emerald-600') : 'text-amber-600'
+            )}
+          />
+          <span className="truncate">
+            {selectedAdminName ? `${selectedAdminName}${isOwnedByMe ? ' (ฉัน)' : ''}` : 'Assign Admin Owner'}
+          </span>
+        </span>
+        <ChevronDown className={cn('w-3 h-3 opacity-60 shrink-0 transition-transform', isOpen && 'rotate-180')} />
+      </button>
+
+      <AnimatePresence>
+        {isOpen && (
+          <>
+            <div className="fixed inset-0 z-[60]" onClick={() => setIsOpen(false)} />
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="absolute left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl z-[70] overflow-hidden min-w-[240px]"
+            >
+              <div className="p-2 border-b border-slate-100 bg-slate-50 space-y-1.5">
+                {currentAdminEmail && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAssign({
+                        uid: auth.currentUser?.uid || null,
+                        name: currentAdminName || currentAdminEmail.split('@')[0],
+                        email: currentAdminEmail,
+                      });
+                      setIsOpen(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <UserCheck className="w-3 h-3" />
+                    <span>รับผิดชอบงานนี้เอง (Assign to Me)</span>
+                  </button>
+                )}
+                <div className="relative">
+                  <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-slate-400" />
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="ค้นหาชื่อหรืออีเมล Admin..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="w-full pl-7 pr-2 py-1 text-[10px] bg-white border border-slate-200 rounded-lg focus:ring-1 focus:ring-indigo-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-[210px] overflow-y-auto divide-y divide-slate-50">
+                {selectedAdminName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAssign(null);
+                      setIsOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2 text-[10px] text-rose-600 hover:bg-rose-50 font-bold"
+                  >
+                    ยกเลิกผู้รับผิดชอบ (Clear Owner)
+                  </button>
+                )}
+
+                {filteredAdmins.map((admin) => {
+                  const key = admin.email.toLowerCase();
+                  const activeCount = openWorkload[key] || 0;
+                  const doneCount = completedWorkload[key] || 0;
+                  const isCurrentSelected =
+                    (selectedAdminEmail && selectedAdminEmail.toLowerCase() === key) ||
+                    (!selectedAdminEmail && selectedAdminName?.toLowerCase() === admin.name.toLowerCase());
+
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        onAssign({
+                          uid: admin.uid || null,
+                          name: admin.name,
+                          email: admin.email,
+                        });
+                        setIsOpen(false);
+                      }}
+                      className={cn(
+                        'w-full text-left px-3 py-2 text-[10px] hover:bg-indigo-50 flex items-center justify-between gap-2 transition-colors',
+                        isCurrentSelected && 'bg-indigo-50 text-indigo-700 font-bold'
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="font-bold text-slate-900 truncate">
+                            {admin.name}
+                            {currentAdminEmail?.toLowerCase() === key ? ' (ฉัน)' : ''}
+                          </p>
+                          <span
+                            className={cn(
+                              'px-1.5 py-0.5 rounded text-[8px] font-black uppercase shrink-0',
+                              admin.adminLevel === 'logistic'
+                                ? 'bg-sky-100 text-sky-700'
+                                : 'bg-amber-100 text-amber-800'
+                            )}
+                          >
+                            {admin.adminLevel === 'logistic' ? 'Logistic' : 'Master'}
+                          </span>
+                        </div>
+                        <p className="text-[9px] text-slate-400 truncate">
+                          {admin.email}
+                          {admin.position ? ` · ${admin.position}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[8px] font-black tabular-nums">
+                          {activeCount} Open
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[8px] font-black tabular-nums">
+                          {doneCount} Done
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+
+                {filteredAdmins.length === 0 && (
+                  <div className="px-3 py-3 text-center text-[10px] text-slate-400">
+                    ไม่พบรายชื่อ Admin
+                  </div>
+                )}
+              </div>
+
+              <form onSubmit={handleAssignCustom} className="p-2 border-t border-slate-100 bg-slate-50 flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                  placeholder="หรือพิมพ์ชื่อผู้รับผิดชอบ..."
+                  className="flex-1 px-2 py-1 text-[10px] bg-white border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+                <button
+                  type="submit"
+                  className="px-2 py-1 bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-bold rounded-lg shrink-0"
+                >
+                  กำหนด
+                </button>
+              </form>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+import { DESTINATIONS, PRIMARY_MASTER_ADMIN, SUPER_ADMINS, VEHICLE_TYPES } from '../constants';
 
 // Fix Leaflet default icon issue
 // @ts-ignore
@@ -209,7 +497,37 @@ const DriverCarIcon = L.divIcon({
   iconAnchor: [15, 15]
 });
 
-export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }: { isQuotaExceeded?: boolean }) {
+const SearchedLocationIcon = L.divIcon({
+  className: 'searched-location-icon',
+  html: `<div style="background-color: #ef4444; width: 36px; height: 36px; border-radius: 50%; border: 3px solid white; box-shadow: 0 4px 12px rgba(239,68,68,0.5); display: flex; align-items: center; justify-content: center; color: white;">
+    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="22" y1="12" x2="18" y2="12"/><line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/><line x1="12" y1="22" x2="12" y2="18"/></svg>
+  </div>`,
+  iconSize: [36, 36],
+  iconAnchor: [18, 18]
+});
+
+const PassengerCallIcon = L.divIcon({
+  className: 'passenger-call-icon',
+  html: `<div style="background-color: #dc2626; width: 32px; height: 32px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 4px 10px rgba(220,38,38,0.4); display: flex; align-items: center; justify-content: center; color: white;">
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+  </div>`,
+  iconSize: [32, 32],
+  iconAnchor: [16, 16]
+});
+
+export default function AdminDashboard({
+  isQuotaExceeded: isQuotaExceededProp,
+  adminLevel = 'master',
+  userProfile,
+  pendingAlertAction,
+  onClearPendingAlertAction,
+}: {
+  isQuotaExceeded?: boolean;
+  adminLevel?: AdminLevel;
+  userProfile?: UserProfile | null;
+  pendingAlertAction?: { registration?: Registration; action: 'chat' | 'review' | 'drivers' } | null;
+  onClearPendingAlertAction?: () => void;
+}) {
   const [registrations, setRegistrations] = useState<Registration[]>([]);
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
@@ -217,23 +535,48 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
   const [destinations, setDestinations] = useState<DestinationBase[]>([]);
   const [driverLocations, setDriverLocations] = useState<DriverLocation[]>([]);
   const [driverApplications, setDriverApplications] = useState<DriverApplication[]>([]);
+  const [driverAvailability, setDriverAvailability] = useState<DriverAvailabilitySlot[]>([]);
   const [loading, setLoading] = useState(true);
   const [isQuotaExceededInternal, setIsQuotaExceededInternal] = useState(false);
   const isQuotaExceeded = isQuotaExceededProp || isQuotaExceededInternal;
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [showAllDates, setShowAllDates] = useState(false);
   const [showMap, setShowMap] = useState(true);
-  const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings' | 'assignments' | 'users' | 'logs'>('daily');
+  const [activeTab, setActiveTab] = useState<'daily' | 'schedules' | 'tracking' | 'history' | 'drivers' | 'vehicles' | 'settings' | 'assignments' | 'users' | 'admins' | 'logs'>('daily');
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(auth.currentUser);
-  const superAdmins = ["nitislb@gmail.com", "sirimonsuwanno@gmail.com", "natnicha.b43@gmail.com", "natnichab43@gmail.com", "muay280243@gmail.com"];
-  const isSuperAdmin = currentUser?.email?.toLowerCase() ? superAdmins.includes(currentUser.email.toLowerCase().trim()) : false;
+  const currentEmailLower = (currentUser?.email || userProfile?.email || '').toLowerCase().trim();
+  const isPrimaryMasterAdmin = currentEmailLower === PRIMARY_MASTER_ADMIN;
+  const isMasterAdmin = Boolean(
+    isPrimaryMasterAdmin ||
+      (adminLevel === 'master' && (userProfile?.role === 'admin' || SUPER_ADMINS.includes(currentEmailLower)))
+  );
+  const isLogisticAdmin = !isMasterAdmin;
+  const isSuperAdmin = isMasterAdmin;
   const [isEditingPoints, setIsEditingPoints] = useState(false);
   const [isEditingDestinations, setIsEditingDestinations] = useState(false);
   const [mapCenter, setMapCenter] = useState<[number, number]>([7.0089, 100.4747]);
   const [mapZoom, setMapZoom] = useState(13);
   const [viewingApp, setViewingApp] = useState<DriverApplication | null>(null);
   const [userProfiles, setUserProfiles] = useState<UserProfile[]>([]);
+  const [adminDirectory, setAdminDirectory] = useState<AdminDirectoryEntry[]>([]);
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
+  const [adminForm, setAdminForm] = useState<{
+    email: string;
+    name: string;
+    position: string;
+    adminLevel: AdminLevel;
+    notes: string;
+  }>({
+    email: '',
+    name: '',
+    position: '',
+    adminLevel: 'logistic',
+    notes: '',
+  });
+  const [isSavingAdmin, setIsSavingAdmin] = useState(false);
+  const [adminSearchTerm, setAdminSearchTerm] = useState('');
+  const [adminFilterLevel, setAdminFilterLevel] = useState<'all' | 'master' | 'logistic' | 'revoked'>('all');
+  const [selectedAdminInspectEmail, setSelectedAdminInspectEmail] = useState<string | null>(null);
   const [localTimes, setLocalTimes] = useState<Record<string, string>>({});
   const [showAddPointForm, setShowAddPointForm] = useState(false);
   const [newPoint, setNewPoint] = useState({ name: '', lat: '', lng: '', defaultDriverId: '' });
@@ -247,11 +590,44 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
   const [newVehicle, setNewVehicle] = useState({ plateNumber: '', type: '', capacity: '' });
   const [driverSearchTerm, setDriverSearchTerm] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [adminOwnerFilter, setAdminOwnerFilter] = useState<'all' | 'mine' | 'unassigned' | string>('all');
+  const [coordSearch, setCoordSearch] = useState('');
+  const [searchedCoord, setSearchedCoord] = useState<[number, number] | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
+
+  const handleCoordSearch = () => {
+    const [latStr, lngStr] = coordSearch.split(',').map(s => s.trim());
+    const lat = parseFloat(latStr);
+    const lng = parseFloat(lngStr);
+    if (!isNaN(lat) && !isNaN(lng)) {
+        setSearchedCoord([lat, lng]);
+        setMapCenter([lat, lng]);
+        setMapZoom(16);
+    } else {
+        showAlert('Invalid coordinates', 'Please enter in format: lat, lng (e.g. 7.0135, 100.3685)');
+    }
+  };
   const [showTripSummary, setShowTripSummary] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showFleetAssistant, setShowFleetAssistant] = useState(false);
   const [copied, setCopied] = useState(false);
+  // History review, user history inspection & direct chat/cost state
+  const [chatCostReg, setChatCostReg] = useState<Registration | null>(null);
+  const [reviewReg, setReviewReg] = useState<Registration | null>(null);
+  const [tripPlanReg, setTripPlanReg] = useState<Registration | null>(null);
+  const [showBookingCalendar, setShowBookingCalendar] = useState(false);
+  const [reviewingUserProfile, setReviewingUserProfile] = useState<UserProfile | null>(null);
+  const [alertCounts, setAlertCounts] = useState<{ unreadCount: number; urgentCount: number }>({
+    unreadCount: 0,
+    urgentCount: 0,
+  });
+  const [historyScope, setHistoryScope] = useState<'past' | 'all'>('all');
+  const [historySearchTerm, setHistorySearchTerm] = useState('');
+  const [historyCostFilter, setHistoryCostFilter] = useState<'all' | 'unquoted' | 'quoted' | 'negotiating' | 'confirmed'>('all');
+  const [userSearchTerm, setUserSearchTerm] = useState('');
+  const [userFilterMode, setUserFilterMode] = useState<'all' | 'has_trips' | 'pending_cost'>('all');
+  const [userPriorityFilter, setUserPriorityFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
+  const [priorityRemarkDrafts, setPriorityRemarkDrafts] = useState<Record<string, string>>({});
   const [promptModal, setPromptModal] = useState<{
     isOpen: boolean;
     title: string;
@@ -335,11 +711,295 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
   };
 
   // Memoized Grouping logic for Admin
+  const getPriorityLevel = (priority?: number, level?: 'high' | 'medium' | 'low'): 'high' | 'medium' | 'low' => {
+    if (level === 'high' || level === 'medium' || level === 'low') return level;
+    const num = priority || 0;
+    if (num >= 3) return 'high';
+    if (num === 2) return 'medium';
+    return 'low';
+  };
+
+  const priorityLevelToNumber = (level: 'high' | 'medium' | 'low'): number =>
+    level === 'high' ? 3 : level === 'medium' ? 2 : 1;
+
+  const userProfileByUid = React.useMemo(() => {
+    const map: Record<string, UserProfile> = {};
+    userProfiles.forEach((p) => {
+      if (p.uid) map[p.uid] = p;
+    });
+    return map;
+  }, [userProfiles]);
+
+  const currentAdminProfile = React.useMemo(
+    () =>
+      userProfiles.find(
+        (p) =>
+          (currentUser?.uid && p.uid === currentUser.uid) ||
+          (currentUser?.email && p.email?.toLowerCase() === currentUser.email.toLowerCase())
+      ),
+    [userProfiles, currentUser]
+  );
+
+  const currentAdminDisplayName = React.useMemo(
+    () =>
+      userProfile?.name?.trim() ||
+      currentAdminProfile?.name?.trim() ||
+      currentUser?.displayName?.trim() ||
+      currentUser?.email?.split('@')[0] ||
+      'Admin',
+    [userProfile, currentAdminProfile, currentUser]
+  );
+
+  interface DiscoveredAdminRecord {
+    email: string;
+    name: string;
+    uid?: string | null;
+    position?: string;
+    notes?: string;
+    adminLevel: AdminLevel;
+    status: 'active' | 'revoked' | 'removed' | 'legacy_unregistered';
+    isProtectedMaster: boolean;
+    sources: Array<'admin_directory' | 'user_profile' | 'legacy_super_admin' | 'ticket_history' | 'system_log'>;
+    openTicketCount: number;
+    completedTicketCount: number;
+    logActionCount: number;
+    lastSeenMs: number;
+  }
+
+  const { discoveredAdmins, legacyUnnamedAdmins } = React.useMemo(() => {
+    const map = new Map<string, DiscoveredAdminRecord>();
+    const unnamedSet = new Set<string>();
+
+    const ensureRecord = (emailRaw: string, defaultName?: string): DiscoveredAdminRecord => {
+      const email = emailRaw.trim().toLowerCase();
+      const existing = map.get(email);
+      if (existing) {
+        if (defaultName && (!existing.name || existing.name === email.split('@')[0])) {
+          existing.name = defaultName;
+        }
+        return existing;
+      }
+      const created: DiscoveredAdminRecord = {
+        email,
+        name: (defaultName || email.split('@')[0] || email).trim(),
+        adminLevel: email === PRIMARY_MASTER_ADMIN || SUPER_ADMINS.includes(email) ? 'master' : 'logistic',
+        status: 'legacy_unregistered',
+        isProtectedMaster: email === PRIMARY_MASTER_ADMIN,
+        sources: [],
+        openTicketCount: 0,
+        completedTicketCount: 0,
+        logActionCount: 0,
+        lastSeenMs: 0,
+      };
+      map.set(email, created);
+      return created;
+    };
+
+    const addSource = (
+      rec: DiscoveredAdminRecord,
+      source: DiscoveredAdminRecord['sources'][number]
+    ) => {
+      if (!rec.sources.includes(source)) rec.sources.push(source);
+    };
+
+    // 1. Legacy constant SUPER_ADMINS
+    SUPER_ADMINS.forEach((email) => {
+      const rec = ensureRecord(email);
+      addSource(rec, 'legacy_super_admin');
+      rec.adminLevel = 'master';
+      rec.status = 'active';
+    });
+
+    // 2. User profiles with admin role
+    userProfiles.forEach((p) => {
+      const emailLower = (p.email || '').trim().toLowerCase();
+      if (!emailLower) return;
+      if (p.role === 'admin' || SUPER_ADMINS.includes(emailLower)) {
+        const rec = ensureRecord(emailLower, p.name?.trim());
+        rec.uid = p.uid || rec.uid;
+        if (p.position) rec.position = p.position;
+        if (p.role === 'admin') {
+          addSource(rec, 'user_profile');
+          rec.adminLevel = p.adminLevel || (SUPER_ADMINS.includes(emailLower) ? 'master' : 'logistic');
+          rec.status = 'active';
+        }
+        const activeMs = p.lastActive?.toMillis ? p.lastActive.toMillis() : 0;
+        if (activeMs > rec.lastSeenMs) rec.lastSeenMs = activeMs;
+      }
+    });
+
+    // 3. Explicit adminDirectory records (source of truth for Master vs Logistic & Revoked)
+    adminDirectory.forEach((entry) => {
+      const emailLower = (entry.email || '').trim().toLowerCase();
+      if (!emailLower) return;
+      const rec = ensureRecord(emailLower, entry.name?.trim());
+      addSource(rec, 'admin_directory');
+      if (entry.uid) rec.uid = entry.uid;
+      if (entry.position) rec.position = entry.position;
+      if (entry.notes) rec.notes = entry.notes;
+      rec.adminLevel = rec.isProtectedMaster ? 'master' : entry.adminLevel;
+      rec.status = rec.isProtectedMaster ? 'active' : entry.status;
+      const updatedMs = entry.updatedAt?.toMillis ? entry.updatedAt.toMillis() : 0;
+      if (updatedMs > rec.lastSeenMs) rec.lastSeenMs = updatedMs;
+    });
+
+    // 4. Historical tickets (registrations)
+    registrations.forEach((r) => {
+      const assignedEmail = (r.assignedAdminEmail || '').trim().toLowerCase();
+      const completedEmail = (r.completedByAdminEmail || '').trim().toLowerCase();
+      const createdMs = r.createdAt?.toMillis ? r.createdAt.toMillis() : 0;
+
+      if (assignedEmail) {
+        const rec = ensureRecord(assignedEmail, r.assignedAdminName || undefined);
+        addSource(rec, 'ticket_history');
+        if (r.assignedAdminUid && !rec.uid) rec.uid = r.assignedAdminUid;
+        if (r.status === 'completed') rec.completedTicketCount += 1;
+        else if (r.status !== 'rejected' && r.status !== 'cancelled') rec.openTicketCount += 1;
+        if (createdMs > rec.lastSeenMs) rec.lastSeenMs = createdMs;
+      } else if (r.assignedAdminName?.trim()) {
+        unnamedSet.add(r.assignedAdminName.trim());
+      }
+
+      if (completedEmail) {
+        const rec = ensureRecord(completedEmail, r.completedByAdminName || undefined);
+        addSource(rec, 'ticket_history');
+        if (completedEmail !== assignedEmail && r.status === 'completed') {
+          rec.completedTicketCount += 1;
+        }
+        const compMs = r.completedAt?.toMillis ? r.completedAt.toMillis() : createdMs;
+        if (compMs > rec.lastSeenMs) rec.lastSeenMs = compMs;
+      } else if (r.completedByAdminName?.trim()) {
+        unnamedSet.add(r.completedByAdminName.trim());
+      }
+    });
+
+    // 5. Historical System Logs (legacy admin operations)
+    const adminLogKeywords = [
+      'admin',
+      'assign ticket',
+      'update user',
+      'toggle custom',
+      'approve driver',
+      'reject driver',
+      'database',
+      'reset assignments',
+      'system wipe',
+    ];
+    systemLogs.forEach((log) => {
+      const actionLower = (log.action || '').toLowerCase();
+      const emailLower = (log.userEmail || '').trim().toLowerCase();
+      if (!emailLower) return;
+      const isAdminAction = adminLogKeywords.some((kw) => actionLower.includes(kw));
+      if (isAdminAction || map.has(emailLower)) {
+        const rec = ensureRecord(emailLower, log.userName?.trim());
+        addSource(rec, 'system_log');
+        rec.logActionCount += 1;
+        if (log.uid && !rec.uid) rec.uid = log.uid;
+        const tsMs = log.timestamp?.toMillis ? log.timestamp.toMillis() : 0;
+        if (tsMs > rec.lastSeenMs) rec.lastSeenMs = tsMs;
+      }
+    });
+
+    // Exclude unnamed strings that already match a discovered admin's name or email prefix
+    const knownNamesLower = new Set(
+      Array.from(map.values()).flatMap((rec) => [
+        rec.name.toLowerCase(),
+        rec.email.toLowerCase(),
+        rec.email.split('@')[0].toLowerCase(),
+      ])
+    );
+    const legacyUnnamedAdmins = Array.from(unnamedSet).filter(
+      (n) => !knownNamesLower.has(n.toLowerCase())
+    );
+
+    const list = Array.from(map.values())
+      .filter((rec) => rec.isProtectedMaster || rec.status !== 'removed')
+      .sort((a, b) => {
+      if (a.isProtectedMaster !== b.isProtectedMaster) return a.isProtectedMaster ? -1 : 1;
+      if (a.status !== b.status) {
+        if (a.status === 'active') return -1;
+        if (b.status === 'active') return 1;
+      }
+      if (a.adminLevel !== b.adminLevel) return a.adminLevel === 'master' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    return { discoveredAdmins: list, legacyUnnamedAdmins };
+  }, [userProfiles, adminDirectory, registrations, systemLogs]);
+
+  const adminOptions = React.useMemo<AdminOption[]>(() => {
+    const byEmail = new Map<string, AdminOption>();
+
+    discoveredAdmins.forEach((adm) => {
+      if (adm.status !== 'active') return;
+      byEmail.set(adm.email, {
+        uid: adm.uid || undefined,
+        name: adm.name,
+        email: adm.email,
+        position: adm.position,
+        adminLevel: adm.adminLevel,
+      });
+    });
+
+    if (currentUser?.email) {
+      const myEmail = currentUser.email.toLowerCase().trim();
+      if (!byEmail.has(myEmail)) {
+        byEmail.set(myEmail, {
+          uid: currentUser.uid,
+          name: currentUser.displayName?.trim() || myEmail.split('@')[0],
+          email: myEmail,
+          adminLevel: isMasterAdmin ? 'master' : 'logistic',
+        });
+      }
+    }
+
+    return Array.from(byEmail.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [discoveredAdmins, currentUser, isMasterAdmin]);
+
+  const { adminOpenWorkload, adminCompletedWorkload } = React.useMemo(() => {
+    const openMap: Record<string, number> = {};
+    const doneMap: Record<string, number> = {};
+    registrations.forEach((r) => {
+      const key = (r.assignedAdminEmail || r.assignedAdminName || '').trim().toLowerCase();
+      if (!key) return;
+      if (r.status === 'completed') {
+        doneMap[key] = (doneMap[key] || 0) + 1;
+      } else if (r.status !== 'rejected' && r.status !== 'cancelled') {
+        openMap[key] = (openMap[key] || 0) + 1;
+      }
+    });
+    return { adminOpenWorkload: openMap, adminCompletedWorkload: doneMap };
+  }, [registrations]);
+
   const filteredRegs = React.useMemo(() => 
     registrations
       .filter(r => {
         const matchesDate = showAllDates || r.travelDate.startsWith(selectedDate);
         if (!matchesDate) return false;
+
+        if (isLogisticAdmin) {
+          const isAssignedToMe =
+            (r.assignedAdminEmail &&
+              currentEmailLower &&
+              r.assignedAdminEmail.toLowerCase() === currentEmailLower) ||
+            (r.assignedAdminUid && currentUser?.uid && r.assignedAdminUid === currentUser.uid);
+          if (!isAssignedToMe) return false;
+        } else if (adminOwnerFilter === 'mine') {
+          const isMine =
+            (r.assignedAdminEmail &&
+              currentUser?.email &&
+              r.assignedAdminEmail.toLowerCase() === currentUser.email.toLowerCase()) ||
+            (r.assignedAdminUid && currentUser?.uid && r.assignedAdminUid === currentUser.uid);
+          if (!isMine) return false;
+        } else if (adminOwnerFilter === 'unassigned') {
+          if (r.assignedAdminName) return false;
+        } else if (adminOwnerFilter !== 'all') {
+          const filterKey = adminOwnerFilter.toLowerCase();
+          const matchesAdmin =
+            r.assignedAdminEmail?.toLowerCase() === filterKey ||
+            r.assignedAdminName?.toLowerCase() === filterKey;
+          if (!matchesAdmin) return false;
+        }
         
         if (!searchTerm) return true;
         const search = searchTerm.toLowerCase();
@@ -347,15 +1007,18 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
           r.fullName?.toLowerCase().includes(search) ||
           r.phoneNumber?.includes(search) ||
           r.driverName?.toLowerCase().includes(search) ||
+          r.assignedAdminName?.toLowerCase().includes(search) ||
+          r.assignedAdminEmail?.toLowerCase().includes(search) ||
+          r.completedByAdminName?.toLowerCase().includes(search) ||
           r.destination?.toLowerCase().includes(search) ||
           r.pickupPoint?.toLowerCase().includes(search) ||
           r.id?.toLowerCase().includes(search)
         );
       })
       .sort((a, b) => {
-        // First sort by priority descending
-        const pA = a.priority || 0;
-        const pB = b.priority || 0;
+        // First sort by priority descending (High=3, Medium=2, Low=1) using live user profile priority if set
+        const pA = userProfileByUid[a.uid]?.priority ?? a.priority ?? 1;
+        const pB = userProfileByUid[b.uid]?.priority ?? b.priority ?? 1;
         if (pA !== pB) return pB - pA;
         
         // Then by travelDate (if showing all)
@@ -371,7 +1034,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
         const tB = b.createdAt?.toMillis() || 0;
         return tA - tB;
       }),
-    [registrations, showAllDates, selectedDate]
+    [registrations, showAllDates, selectedDate, searchTerm, adminOwnerFilter, isLogisticAdmin, currentEmailLower, currentUser, userProfileByUid]
   );
 
   const historyRegs = React.useMemo(() => 
@@ -381,6 +1044,81 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       today.setHours(0, 0, 0, 0);
       return travelDate < today;
     }).sort((a, b) => new Date(b.travelDate).getTime() - new Date(a.travelDate).getTime()),
+    [registrations]
+  );
+
+  const displayedHistoryRegs = React.useMemo(() => {
+    const baseList = historyScope === 'past'
+      ? historyRegs
+      : [...registrations].sort((a, b) => new Date(b.travelDate).getTime() - new Date(a.travelDate).getTime());
+
+    return baseList.filter(r => {
+      const costStatus = r.costStatus || 'unquoted';
+      if (historyCostFilter !== 'all' && costStatus !== historyCostFilter) return false;
+      if (!historySearchTerm.trim()) return true;
+      const q = historySearchTerm.toLowerCase();
+      return (
+        r.fullName?.toLowerCase().includes(q) ||
+        r.phoneNumber?.includes(q) ||
+        r.pickupPoint?.toLowerCase().includes(q) ||
+        r.destination?.toLowerCase().includes(q) ||
+        r.id?.toLowerCase().includes(q)
+      );
+    });
+  }, [registrations, historyRegs, historyScope, historyCostFilter, historySearchTerm]);
+
+  const userTripStats = React.useMemo(() => {
+    const map: Record<string, { total: number; pendingCostOrChat: number; confirmedCost: number; latestTrip?: Registration }> = {};
+    registrations.forEach(reg => {
+      if (!reg.uid) return;
+      if (!map[reg.uid]) {
+        map[reg.uid] = { total: 0, pendingCostOrChat: 0, confirmedCost: 0 };
+      }
+      map[reg.uid].total += 1;
+      if (reg.costStatus === 'negotiating' || reg.costStatus === 'quoted' || (reg.lastChatMessage && reg.costStatus !== 'confirmed')) {
+        map[reg.uid].pendingCostOrChat += 1;
+      }
+      if (reg.costStatus === 'confirmed') {
+        map[reg.uid].confirmedCost += 1;
+      }
+      if (!map[reg.uid].latestTrip) {
+        map[reg.uid].latestTrip = reg;
+      }
+    });
+    return map;
+  }, [registrations]);
+
+  const filteredUserProfiles = React.useMemo(() => {
+    return userProfiles
+      .filter(profile => {
+        const stats = userTripStats[profile.uid];
+        if (userFilterMode === 'has_trips' && (!stats || stats.total === 0)) return false;
+        if (userFilterMode === 'pending_cost' && (!stats || stats.pendingCostOrChat === 0)) return false;
+        if (userPriorityFilter !== 'all') {
+          const lvl = getPriorityLevel(profile.priority, profile.priorityLevel);
+          if (lvl !== userPriorityFilter) return false;
+        }
+        if (!userSearchTerm.trim()) return true;
+        const q = userSearchTerm.toLowerCase();
+        return (
+          profile.name?.toLowerCase().includes(q) ||
+          profile.email?.toLowerCase().includes(q) ||
+          profile.position?.toLowerCase().includes(q) ||
+          profile.priorityRemark?.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const pA = priorityLevelToNumber(getPriorityLevel(a.priority, a.priorityLevel));
+        const pB = priorityLevelToNumber(getPriorityLevel(b.priority, b.priorityLevel));
+        if (pA !== pB) return pB - pA;
+        const tripsA = userTripStats[a.uid]?.total || 0;
+        const tripsB = userTripStats[b.uid]?.total || 0;
+        return tripsB - tripsA;
+      });
+  }, [userProfiles, userTripStats, userFilterMode, userPriorityFilter, userSearchTerm]);
+
+  const activeCostDiscussionCount = React.useMemo(
+    () => registrations.filter(r => r.costStatus === 'negotiating' || (r.lastChatMessage && r.costStatus !== 'confirmed')).length,
     [registrations]
   );
   
@@ -452,25 +1190,89 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
   }, []);
 
   useEffect(() => {
+    const handleAlertCounts = (e: Event) => {
+      const custom = e as CustomEvent<{ unreadCount: number; urgentCount: number }>;
+      if (custom.detail) {
+        setAlertCounts({
+          unreadCount: custom.detail.unreadCount || 0,
+          urgentCount: custom.detail.urgentCount || 0,
+        });
+      }
+    };
+    window.addEventListener('admin-alerts-count', handleAlertCounts);
+    return () => window.removeEventListener('admin-alerts-count', handleAlertCounts);
+  }, []);
+
+  useEffect(() => {
+    const masterOnlyTabs = ['drivers', 'vehicles', 'assignments', 'users', 'logs', 'settings'];
+    if (
+      (isLogisticAdmin && masterOnlyTabs.includes(activeTab)) ||
+      (activeTab === 'admins' && !isPrimaryMasterAdmin)
+    ) {
+      setActiveTab('daily');
+    }
+  }, [isLogisticAdmin, isPrimaryMasterAdmin, activeTab]);
+
+  useEffect(() => {
+    if (!pendingAlertAction) return;
+    if (pendingAlertAction.action === 'chat' && pendingAlertAction.registration) {
+      setChatCostReg(pendingAlertAction.registration);
+    } else if (pendingAlertAction.action === 'review' && pendingAlertAction.registration) {
+      setReviewReg(pendingAlertAction.registration);
+    } else if (pendingAlertAction.action === 'drivers' && isMasterAdmin) {
+      setActiveTab('drivers');
+    }
+    onClearPendingAlertAction?.();
+  }, [pendingAlertAction, onClearPendingAlertAction, isMasterAdmin]);
+
+  useEffect(() => {
     if (!currentUser) {
-      console.log('No user logged in, skipping fetch');
       setLoading(false);
       return;
     }
 
-    console.log('Fetching registrations for:', selectedDate || 'All');
+    if (isLogisticAdmin) {
+      if (!currentEmailLower) {
+        setRegistrations([]);
+        setLoading(false);
+        return;
+      }
+      const qAssignedRegs = query(
+        collection(db, 'registrations'),
+        where('assignedAdminEmail', '==', currentEmailLower),
+        limit(500)
+      );
+      const unsubAssigned = onSnapshot(
+        qAssignedRegs,
+        (snapshot) => {
+          const data = snapshot.docs.map((doc) => ({
+            id: doc.id,
+            ...doc.data(),
+          })) as Registration[];
+          setRegistrations(data);
+          setLoading(false);
+        },
+        (err) => {
+          console.error('Logistic admin registrations fetch error:', err);
+          setLoading(false);
+        }
+      );
+      return () => unsubAssigned();
+    }
 
-    // Efficient querying: Fetch only registrations for the selected date or 
-    // fall back to a reasonable range if showing all.
+    // Admin Master: Fetch registrations for selected date range or all dates
     let qRegs;
-    if (showAllDates) {
-      const thirtyDaysAgo = new Date();
-      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-      const dateLimit = thirtyDaysAgo.toISOString().split('T')[0];
+    if (
+      showAllDates ||
+      activeTab === 'history' ||
+      activeTab === 'users' ||
+      activeTab === 'drivers' ||
+      activeTab === 'schedules' ||
+      (activeTab === 'admins' && isPrimaryMasterAdmin)
+    ) {
       qRegs = query(
         collection(db, 'registrations'), 
-        where('travelDate', '>=', dateLimit),
-        orderBy('travelDate', 'asc'),
+        orderBy('travelDate', 'desc'),
         limit(500)
       );
     } else {
@@ -510,7 +1312,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
     });
 
     return () => unsubRegs();
-  }, [currentUser, selectedDate, showAllDates]);
+  }, [currentUser, selectedDate, showAllDates, activeTab, isLogisticAdmin, isPrimaryMasterAdmin, currentEmailLower]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -582,18 +1384,37 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       // Don't crash for background sync errors
     });
 
-    // Fetch Driver Applications
-    const qApps = query(collection(db, 'driverApplications'), orderBy('createdAt', 'desc'));
-    const unsubApps = onSnapshot(qApps, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as DriverApplication[];
-      setDriverApplications(data);
-    }, (err) => {
-      console.error('Driver Applications fetch error:', err);
-      // Don't crash for background sync errors
-    });
+    // Fetch Driver Applications (Master Admin only)
+    let unsubApps: (() => void) | null = null;
+    if (isMasterAdmin) {
+      const qApps = query(collection(db, 'driverApplications'), orderBy('createdAt', 'desc'));
+      unsubApps = onSnapshot(qApps, (snapshot) => {
+        const data = snapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data()
+        })) as DriverApplication[];
+        setDriverApplications(data);
+      }, (err) => {
+        console.error('Driver Applications fetch error:', err);
+      });
+    } else {
+      setDriverApplications([]);
+    }
+
+    // Fetch Driver Availability Schedule Slots (Available to both Master & Logistic admins)
+    const unsubAvailability = onSnapshot(
+      query(collection(db, 'driverAvailability')),
+      (snapshot) => {
+        const data = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
+        })) as DriverAvailabilitySlot[];
+        setDriverAvailability(data);
+      },
+      (err) => {
+        console.error('Driver availability fetch error:', err);
+      }
+    );
 
     return () => {
       unsubPoints();
@@ -601,12 +1422,16 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       unsubVehicles();
       unsubDestinations();
       unsubLocations();
-      unsubApps();
+      unsubApps?.();
+      unsubAvailability();
     };
-  }, [currentUser]);
+  }, [currentUser, isMasterAdmin]);
 
   useEffect(() => {
-    if (!currentUser || activeTab !== 'users') return;
+    if (!currentUser || !isMasterAdmin) {
+      setUserProfiles([]);
+      return;
+    }
     const qProfiles = query(collection(db, 'userProfiles'));
     const unsubProfiles = onSnapshot(qProfiles, (snapshot) => {
       const data = snapshot.docs.map(doc => ({
@@ -617,10 +1442,28 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       console.error('User profiles fetch error:', err);
     });
     return () => unsubProfiles();
-  }, [currentUser, activeTab]);
+  }, [currentUser, isMasterAdmin]);
 
   useEffect(() => {
-    if (!currentUser || activeTab !== 'logs') return;
+    if (!currentUser || !isPrimaryMasterAdmin) {
+      setAdminDirectory([]);
+      return;
+    }
+    const qDir = query(collection(db, 'adminDirectory'));
+    const unsubDir = onSnapshot(qDir, (snapshot) => {
+      const data = snapshot.docs.map((d) => ({
+        ...(d.data() as AdminDirectoryEntry),
+        email: (d.data().email || d.id || '').toLowerCase(),
+      }));
+      setAdminDirectory(data);
+    }, (err) => {
+      console.error('Admin directory fetch error:', err);
+    });
+    return () => unsubDir();
+  }, [currentUser, isPrimaryMasterAdmin]);
+
+  useEffect(() => {
+    if (!currentUser || !isMasterAdmin || (activeTab !== 'logs' && !(activeTab === 'admins' && isPrimaryMasterAdmin))) return;
     const qLogs = query(collection(db, 'systemLogs'), orderBy('timestamp', 'desc'), limit(200));
     const unsubLogs = onSnapshot(qLogs, (snapshot) => {
       const data = snapshot.docs.map(doc => ({
@@ -632,7 +1475,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       console.error('System logs fetch error:', err);
     });
     return () => unsubLogs();
-  }, [currentUser, activeTab]);
+  }, [currentUser, isMasterAdmin, isPrimaryMasterAdmin, activeTab]);
 
   const handleAddPickupPoint = async (lat: number, lng: number) => {
     if (isQuotaExceeded) return;
@@ -938,13 +1781,19 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       const exportData = registrations.map(reg => ({
         'Full Name': reg.fullName,
         'Phone Number': reg.phoneNumber,
+        'Passengers': reg.passengerCount ?? 1,
+        'Baggage': reg.baggageCount ?? 0,
         'Destination': reg.destination,
+        'Additional Drop Points': (reg.additionalDropPoints || []).map(p => p.name).join(' | ') || '-',
         'Travel Date': reg.travelDate,
         'Pickup Point': reg.pickupPoint,
         'Pickup Time': reg.pickupTime || '-',
         'Vehicle': reg.vehicleAssigned || 'Pending',
         'Driver': reg.driverName || '-',
         'Driver Phone': reg.driverPhone || '-',
+        'Admin Owner': reg.assignedAdminName || 'Unassigned',
+        'Admin Owner Email': reg.assignedAdminEmail || '-',
+        'Completed By Admin': reg.completedByAdminName || '-',
         'Status': reg.status,
         'Created At': reg.createdAt ? format(reg.createdAt.toDate(), 'yyyy-MM-dd HH:mm:ss') : '-'
       }));
@@ -957,7 +1806,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       XLSX.utils.book_append_sheet(wb, ws, 'Registrations');
 
       // Generate filename with current date
-      const fileName = `SBS_Logistics_Data_${format(new Date(), 'yyyy-MM-dd_HHmm')}.xlsx`;
+      const fileName = `ATC_Transportation_Data_${format(new Date(), 'yyyy-MM-dd_HHmm')}.xlsx`;
 
       // Download file
       XLSX.writeFile(wb, fileName);
@@ -1195,12 +2044,314 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
     );
   };
 
-  const handleStatusUpdate = async (id: string, status: string) => {
-    if (isQuotaExceeded) return;
+  const handleAssignTicketAdmin = async (
+    id: string,
+    admin: { uid?: string | null; name: string; email?: string | null } | null
+  ) => {
+    if (!isMasterAdmin) {
+      showAlert('Permission Restricted', 'เฉพาะ Admin Master เท่านั้นที่สามารถมอบหมายหรือเปลี่ยนผู้รับผิดชอบ Ticket ได้');
+      return;
+    }
+    if (isQuotaExceeded || isWriteQuotaExceeded()) return;
     try {
-      await updateDoc(firestoreDoc(db, 'registrations', id), { status });
+      if (!admin) {
+        await updateDoc(firestoreDoc(db, 'registrations', id), {
+          assignedAdminUid: null,
+          assignedAdminName: null,
+          assignedAdminEmail: null,
+          assignedAdminAt: null,
+          assignedAdminBy: null,
+          updatedAt: serverTimestamp(),
+        });
+        logAction(
+          'Clear Ticket Admin Owner',
+          `registrations/${id}`,
+          `${currentAdminDisplayName} cleared admin owner on ticket #${id.substring(0, 8)}`
+        );
+        return;
+      }
+
+      const cleanName = admin.name.trim().slice(0, 160);
+      const cleanEmail = admin.email ? admin.email.trim().toLowerCase().slice(0, 160) : null;
+      const matchedProfileUid =
+        admin.uid ||
+        (cleanEmail
+          ? userProfiles.find((p) => p.email?.toLowerCase().trim() === cleanEmail)?.uid || null
+          : null);
+      await updateDoc(firestoreDoc(db, 'registrations', id), {
+        assignedAdminUid: matchedProfileUid || null,
+        assignedAdminName: cleanName,
+        assignedAdminEmail: cleanEmail,
+        assignedAdminAt: serverTimestamp(),
+        assignedAdminBy: currentAdminDisplayName.slice(0, 160),
+        updatedAt: serverTimestamp(),
+      });
+      logAction(
+        'Assign Ticket Admin Owner',
+        `registrations/${id}`,
+        `Assigned ticket #${id.substring(0, 8)} to admin ${cleanName}${cleanEmail ? ` (${cleanEmail})` : ''}`
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded(err);
+        showAlert('Quota Limit', 'ไม่สามารถบันทึกผู้รับผิดชอบได้เนื่องจากโควต้าการเขียนเต็มแล้ว');
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+      }
+    }
+  };
+
+  const handleSaveAdminDirectoryEntry = async (params: {
+    email: string;
+    name: string;
+    adminLevel: AdminLevel;
+    status: 'active' | 'revoked';
+    position?: string;
+    notes?: string;
+    source?: AdminDirectoryEntry['source'];
+    uid?: string | null;
+  }) => {
+    if (!isPrimaryMasterAdmin || isQuotaExceeded || isWriteQuotaExceeded()) return;
+    const cleanEmail = params.email.trim().toLowerCase().slice(0, 160);
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      showAlert('อีเมลไม่ถูกต้อง', 'กรุณาระบุอีเมล Google Account ของผู้ดูแลระบบให้ถูกต้อง');
+      return;
+    }
+    if (cleanEmail === PRIMARY_MASTER_ADMIN && (params.adminLevel !== 'master' || params.status !== 'active')) {
+      showAlert('Protected Master', 'บัญชีหลัก (Primary Master Admin) ไม่สามารถลดระดับสิทธิ์หรือระงับสิทธิ์ได้');
+      return;
+    }
+
+    const cleanName = (params.name || cleanEmail.split('@')[0]).trim().slice(0, 160);
+    const matchedProfile = userProfiles.find((p) => p.email?.toLowerCase().trim() === cleanEmail);
+    const resolvedUid = params.uid || matchedProfile?.uid || null;
+    const existingDir = adminDirectory.find((d) => d.email.toLowerCase() === cleanEmail);
+
+    setIsSavingAdmin(true);
+    try {
+      await setDoc(
+        firestoreDoc(db, 'adminDirectory', cleanEmail),
+        {
+          email: cleanEmail,
+          name: cleanName,
+          adminLevel: params.adminLevel,
+          status: params.status,
+          position: params.position?.trim().slice(0, 120) || null,
+          notes: params.notes?.trim().slice(0, 400) || null,
+          uid: resolvedUid,
+          source: params.source || existingDir?.source || 'manual',
+          addedBy: existingDir?.addedBy || currentEmailLower || null,
+          updatedBy: currentEmailLower || null,
+          createdAt: existingDir?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      // Keep userProfiles doc synchronized only when an active userProfiles document exists
+      if (matchedProfile?.uid) {
+        const targetProfileUpdate: Record<string, any> = {
+          role: params.status === 'active' ? 'admin' : 'user',
+          adminLevel: params.status === 'active' ? params.adminLevel : null,
+          lastUpdatedBy: currentEmailLower || null,
+        };
+        if (params.position?.trim()) {
+          targetProfileUpdate.position = params.position.trim().slice(0, 120);
+        }
+        try {
+          await updateDoc(firestoreDoc(db, 'userProfiles', matchedProfile.uid), targetProfileUpdate);
+        } catch (profileErr: any) {
+          const errCode = profileErr?.code;
+          const errMsg = String(profileErr?.message || '');
+          if (errCode !== 'not-found' && !errMsg.includes('No document to update')) {
+            throw profileErr;
+          }
+        }
+      }
+
+      logAction(
+        'Update Admin Permission',
+        `adminDirectory/${cleanEmail}`,
+        `Set ${cleanEmail} -> status=${params.status}, level=${params.adminLevel.toUpperCase()}`
+      );
+    } catch (err) {
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded(err);
+        showAlert('Quota Limit', 'ไม่สามารถบันทึกสิทธิ์ผู้ดูแลระบบได้เนื่องจากโควต้าการเขียนเต็มแล้ว');
+      } else {
+        handleFirestoreError(err, OperationType.WRITE, `adminDirectory/${cleanEmail}`);
+      }
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleAddAdminFromForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await handleSaveAdminDirectoryEntry({
+      email: adminForm.email,
+      name: adminForm.name || adminForm.email.split('@')[0],
+      position: adminForm.position,
+      notes: adminForm.notes,
+      adminLevel: adminForm.adminLevel,
+      status: 'active',
+      source: 'manual',
+    });
+    setAdminForm({
+      email: '',
+      name: '',
+      position: '',
+      adminLevel: 'logistic',
+      notes: '',
+    });
+  };
+
+  const handleSyncLegacyAdminsToDirectory = async () => {
+    if (!isPrimaryMasterAdmin || isQuotaExceeded || isWriteQuotaExceeded()) return;
+    const missingFromDir = discoveredAdmins.filter(
+      (adm) => !adm.sources.includes('admin_directory')
+    );
+    if (missingFromDir.length === 0) {
+      showAlert('ซิงค์ครบถ้วนแล้ว', 'รายชื่อแอดมินทั้งหมดจากประวัติเก่าถูกบันทึกในระบบกำหนดสิทธิ์แล้ว');
+      return;
+    }
+    setIsSavingAdmin(true);
+    try {
+      for (const adm of missingFromDir) {
+        await handleSaveAdminDirectoryEntry({
+          email: adm.email,
+          name: adm.name,
+          position: adm.position,
+          adminLevel: adm.adminLevel,
+          status: adm.status === 'revoked' ? 'revoked' : 'active',
+          uid: adm.uid || null,
+          source: adm.sources.includes('legacy_super_admin')
+            ? 'legacy_super_admin'
+            : adm.sources.includes('user_profile')
+            ? 'user_profile'
+            : 'ticket_history',
+        });
+      }
+      showAlert('ดึงข้อมูลเก่าสำเร็จ', `นำเข้าและซิงค์รายชื่อแอดมินเดิม ${missingFromDir.length} รายการเข้าสู่ระบบกำหนดสิทธิ์เรียบร้อยแล้ว`);
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleDeleteAdmin = async (adm: DiscoveredAdminRecord) => {
+    if (!isPrimaryMasterAdmin || isQuotaExceeded || isWriteQuotaExceeded()) return;
+    const cleanEmail = adm.email.trim().toLowerCase().slice(0, 160);
+    if (!cleanEmail || adm.isProtectedMaster || cleanEmail === PRIMARY_MASTER_ADMIN) {
+      showAlert('Protected Master', 'บัญชีหลัก (Primary Master Admin) ไม่สามารถลบออกจากระบบได้');
+      return;
+    }
+
+    const matchedProfile = userProfiles.find((p) => p.email?.toLowerCase().trim() === cleanEmail);
+    const resolvedUid = adm.uid || matchedProfile?.uid || null;
+    const hasPersistentLegacyOrHistory =
+      SUPER_ADMINS.includes(cleanEmail) ||
+      adm.sources.includes('ticket_history') ||
+      adm.sources.includes('system_log');
+
+    setIsSavingAdmin(true);
+    try {
+      if (matchedProfile?.uid) {
+        try {
+          await updateDoc(firestoreDoc(db, 'userProfiles', matchedProfile.uid), {
+            role: 'user',
+            adminLevel: null,
+            lastUpdatedBy: currentEmailLower || null,
+          });
+        } catch (profileErr: any) {
+          const errCode = profileErr?.code;
+          const errMsg = String(profileErr?.message || '');
+          if (errCode !== 'not-found' && !errMsg.includes('No document to update')) {
+            throw profileErr;
+          }
+        }
+      }
+
+      if (hasPersistentLegacyOrHistory) {
+        const existingDir = adminDirectory.find((d) => d.email.toLowerCase() === cleanEmail);
+        await setDoc(
+          firestoreDoc(db, 'adminDirectory', cleanEmail),
+          {
+            email: cleanEmail,
+            name: (adm.name || cleanEmail.split('@')[0]).trim().slice(0, 160),
+            adminLevel: adm.adminLevel,
+            status: 'removed',
+            position: adm.position?.trim().slice(0, 120) || null,
+            notes: adm.notes?.trim().slice(0, 400) || null,
+            uid: resolvedUid,
+            source: existingDir?.source || 'legacy_super_admin',
+            addedBy: existingDir?.addedBy || currentEmailLower || null,
+            updatedBy: currentEmailLower || null,
+            createdAt: existingDir?.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        await deleteDoc(firestoreDoc(db, 'adminDirectory', cleanEmail));
+      }
+
+      if (selectedAdminInspectEmail === cleanEmail) {
+        setSelectedAdminInspectEmail(null);
+      }
+
+      logAction(
+        'Remove Admin',
+        `adminDirectory/${cleanEmail}`,
+        `Removed admin ${adm.name} (${cleanEmail}) from system`
+      );
+    } catch (err) {
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded(err);
+        showAlert('Quota Limit', 'ไม่สามารถลบแอดมินออกจากระบบได้เนื่องจากโควต้าการเขียนเต็มแล้ว');
+      } else {
+        handleFirestoreError(err, OperationType.DELETE, `adminDirectory/${cleanEmail}`);
+      }
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  };
+
+  const handleStatusUpdate = async (id: string, status: string) => {
+    if (isQuotaExceeded || isWriteQuotaExceeded()) return;
+    try {
+      const currentReg = registrations.find((r) => r.id === id);
+      const updatePayload: Record<string, any> = {
+        status,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (status === 'completed') {
+        updatePayload.completedAt = serverTimestamp();
+        updatePayload.completedByAdminName = currentAdminDisplayName.slice(0, 160);
+        updatePayload.completedByAdminEmail = currentUser?.email ? currentUser.email.toLowerCase().slice(0, 160) : null;
+        if (isMasterAdmin && !currentReg?.assignedAdminName) {
+          updatePayload.assignedAdminUid = currentUser?.uid || null;
+          updatePayload.assignedAdminName = currentAdminDisplayName.slice(0, 160);
+          updatePayload.assignedAdminEmail = currentUser?.email ? currentUser.email.toLowerCase().slice(0, 160) : null;
+          updatePayload.assignedAdminAt = serverTimestamp();
+          updatePayload.assignedAdminBy = currentAdminDisplayName.slice(0, 160);
+        }
+      }
+
+      await updateDoc(firestoreDoc(db, 'registrations', id), updatePayload);
+      if (status === 'completed') {
+        logAction(
+          'Admin Completed Passenger Task',
+          `registrations/${id}`,
+          `Ticket #${id.substring(0, 8)} marked completed by ${currentAdminDisplayName} (Owner: ${currentReg?.assignedAdminName || currentAdminDisplayName})`
+        );
+      }
+    } catch (err) {
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded(err);
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+      }
     }
   };
 
@@ -1226,11 +2377,16 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
   };
 
   const handleDriverUpdate = async (id: string, field: 'driverName' | 'driverPhone' | 'delayMessage', value: string) => {
-    if (isQuotaExceeded) return;
+    if (isQuotaExceeded || isWriteQuotaExceeded()) return;
     try {
       await updateDoc(firestoreDoc(db, 'registrations', id), { [field]: value });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded(err);
+        showAlert('Quota Limit', 'ไม่สามารถบันทึกข้อมูลได้เนื่องจากโควต้าการเขียนของระบบเต็มแล้ว (Daily write quota exceeded).');
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+      }
     }
   };
 
@@ -1242,7 +2398,9 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
           driverName: 'No Driver',
           driverPhone: '',
           driverId: null,
-          vehicleAssigned: 'Pending Assignment'
+          driverResponseStatus: null,
+          vehicleAssigned: 'Pending Assignment',
+          status: 'pending'
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
@@ -1253,7 +2411,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
     const driver = drivers.find(d => d.id === driverId);
     if (!driver) return;
 
-    let vehicleUpdate = {};
+    let vehicleUpdate: any = {};
     if (driver.assignedVehicleId) {
       const v = vehicles.find(veh => veh.id === driver.assignedVehicleId);
       if (v) {
@@ -1262,14 +2420,98 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
     }
 
     try {
+      const currentReg = registrations.find(r => r.id === id);
+      const shouldUpdateStatus = !currentReg || currentReg.status === 'pending' || currentReg.status === 'verified' || currentReg.status === 'driver_rejected';
+
       await updateDoc(firestoreDoc(db, 'registrations', id), { 
         driverName: driver.name,
         driverPhone: driver.phone,
         driverId: driver.id,
+        driverResponseStatus: 'pending',
+        rejectionReason: null,
+        rejectedAt: null,
+        ...(shouldUpdateStatus ? { status: 'assigned' } : {}),
         ...vehicleUpdate
       });
+      logAction('Admin Assigned Driver', 'registrations', `Admin ordered driver ${driver.name} to pickup passenger for ticket #${id.substring(0, 8)}`);
+      showAlert('สั่งการคนขับเรียบร้อย (Driver Ordered)', `สั่งการ ${driver.name} ไปรับผู้โดยสารแล้ว ระบบส่งแจ้งเตือนให้คนขับกดยืนยันรับงานพร้อมระบุเวลา (ETA)`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `registrations/${id}`);
+    }
+  };
+
+  const handleAssignTicketFromSchedule = async (ticketId: string, driverId: string) => {
+    await handleDriverSelect(ticketId, driverId);
+  };
+
+  const handleSaveDriverAvailability = async (params: {
+    driver: Driver;
+    matchedUid?: string | null;
+    date: string;
+    status: DriverAvailabilityStatus;
+    note?: string | null;
+  }) => {
+    if (isQuotaExceeded || isWriteQuotaExceeded()) return;
+    const matchedProfile = userProfiles.find(
+      (u) =>
+        (params.driver.email && u.email?.toLowerCase() === params.driver.email.toLowerCase()) ||
+        (params.driver.id && (u.uid === params.driver.id || u.driverId === params.driver.id))
+    );
+    const resolvedUid =
+      params.matchedUid ||
+      matchedProfile?.uid ||
+      (params.driver.id && !params.driver.id.includes('@') ? params.driver.id : null);
+    const targetEmail = (params.driver.email || matchedProfile?.email || '').trim().toLowerCase() || null;
+    const existing = getDriverAvailabilityForDate(params.driver, params.date, driverAvailability, resolvedUid);
+    const driverKey = params.driver.id || resolvedUid || targetEmail || 'driver';
+    const slotId = existing?.id || buildDriverAvailabilitySlotId(driverKey, params.date);
+    const actorName = userProfile?.name || currentUser?.displayName || currentEmailLower || 'Admin';
+
+    try {
+      await setDoc(
+        firestoreDoc(db, 'driverAvailability', slotId),
+        {
+          driverId: driverKey,
+          driverUid: resolvedUid,
+          driverEmail: targetEmail,
+          driverName: params.driver.name,
+          date: params.date,
+          status: params.status,
+          note: params.note ? params.note.trim().slice(0, 200) : null,
+          updatedBy: actorName.slice(0, 120),
+          updatedByRole: 'admin',
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      logAction(
+        'Admin Updated Driver Availability',
+        `driverAvailability/${slotId}`,
+        `Admin updated ${params.driver.name} (${params.date}) -> ${params.status}`
+      );
+    } catch (err: any) {
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded(err);
+        setIsQuotaExceededInternal(true);
+        showAlert('Quota Limit', 'ไม่สามารถบันทึกข้อมูลได้เนื่องจากโควต้าการเขียนของระบบเต็มแล้ว (Daily write quota exceeded).');
+      } else {
+        handleFirestoreError(err, OperationType.WRITE, `driverAvailability/${slotId}`);
+      }
+    }
+  };
+
+  const handleClearDriverAvailability = async (slot: DriverAvailabilitySlot) => {
+    if (!slot.id || isQuotaExceeded || isWriteQuotaExceeded()) return;
+    try {
+      await deleteDoc(firestoreDoc(db, 'driverAvailability', slot.id));
+      logAction('Admin Cleared Driver Availability', `driverAvailability/${slot.id}`, `Cleared ${slot.driverName} (${slot.date})`);
+    } catch (err: any) {
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded(err);
+        setIsQuotaExceededInternal(true);
+      } else {
+        handleFirestoreError(err, OperationType.DELETE, `driverAvailability/${slot.id}`);
+      }
     }
   };
 
@@ -1446,6 +2688,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       await setDoc(firestoreDoc(db, 'drivers', app.uid), {
         name: app.driverName,
         phone: app.phoneNumber,
+        email: app.email.trim().toLowerCase(),
         status: 'active',
         approvedAt: serverTimestamp(),
         expiryDate: expiryDate
@@ -1583,10 +2826,19 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       return;
     }
     try {
-      await updateDoc(firestoreDoc(db, 'registrations', reg.id), { 
+      const payload: Record<string, any> = {
         status: 'verified',
-        pickupTime: timeToUse
-      });
+        pickupTime: timeToUse,
+        updatedAt: serverTimestamp(),
+      };
+      if (!reg.assignedAdminName) {
+        payload.assignedAdminUid = currentUser?.uid || null;
+        payload.assignedAdminName = currentAdminDisplayName.slice(0, 160);
+        payload.assignedAdminEmail = currentUser?.email ? currentUser.email.toLowerCase().slice(0, 160) : null;
+        payload.assignedAdminAt = serverTimestamp();
+        payload.assignedAdminBy = currentAdminDisplayName.slice(0, 160);
+      }
+      await updateDoc(firestoreDoc(db, 'registrations', reg.id), payload);
       // Clear local time after successful update
       setLocalTimes(prev => {
         const next = { ...prev };
@@ -1881,6 +3133,43 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
     }
   };
 
+  const handleUpdateUserPriority = async (
+    uid: string,
+    level: 'high' | 'medium' | 'low',
+    remark?: string
+  ) => {
+    if (isQuotaExceeded || isWriteQuotaExceeded()) return;
+    const numericPriority = priorityLevelToNumber(level);
+    const cleanRemark = remark !== undefined ? remark.trim().slice(0, 300) : undefined;
+    const payload: Partial<UserProfile> = {
+      priority: numericPriority,
+      priorityLevel: level,
+      ...(cleanRemark !== undefined ? { priorityRemark: cleanRemark } : {}),
+    };
+    await handleUpdateUserProfile(uid, payload);
+
+    // Cascade priority update to active registrations for priority service first
+    const activeStatuses = ['pending', 'verified', 'acknowledged', 'assigned', 'en_route'];
+    const activeRegs = registrations.filter(
+      (r) => r.uid === uid && r.id && activeStatuses.includes(r.status)
+    );
+    for (const reg of activeRegs) {
+      updateDoc(firestoreDoc(db, 'registrations', reg.id!), {
+        priority: numericPriority,
+        priorityLevel: level,
+        ...(cleanRemark !== undefined ? { priorityRemark: cleanRemark || null } : {}),
+      }).catch((err) => {
+        if (isQuotaError(err)) markWriteQuotaExceeded(err);
+      });
+    }
+
+    logAction(
+      'Update User Priority',
+      `userProfiles/${uid}`,
+      `Priority=${level.toUpperCase()}${cleanRemark ? ` | Remark: ${cleanRemark}` : ''}`
+    );
+  };
+
   const handleDeleteUser = async (uid: string) => {
     if (isQuotaExceeded) return;
     try {
@@ -2024,11 +3313,19 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
           </div>
           <div>
             <h2 className="text-2xl font-black tracking-tight text-slate-900 leading-none">Admin Logistics</h2>
-            <div className="flex items-center gap-2 mt-1">
-              <p className="text-[10px] font-bold text-indigo-500 uppercase tracking-widest">Master Management</p>
-              {isSuperAdmin && (
-                <span className="px-2 py-0.5 bg-amber-400 text-amber-900 text-[8px] font-black rounded-full uppercase tracking-tighter">
-                  Super Admin
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              <p className="text-[10px] font-bold text-indigo-500 uppercase tracking-widest">
+                {isMasterAdmin ? 'Admin Master · ควบคุมทั้งหมด' : 'Admin Logistic · เห็นเฉพาะงานที่ได้รับมอบหมาย'}
+              </p>
+              {isMasterAdmin ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-400 text-amber-950 text-[9px] font-black rounded-full uppercase tracking-tight">
+                  <Crown className="w-2.5 h-2.5" />
+                  Admin Master
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-sky-100 text-sky-800 text-[9px] font-black rounded-full uppercase tracking-tight border border-sky-200">
+                  <Lock className="w-2.5 h-2.5" />
+                  Admin Logistic (Scoped)
                 </span>
               )}
             </div>
@@ -2036,12 +3333,48 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
         </div>
 
         <div className="flex flex-wrap lg:flex-nowrap items-center gap-3">
-          <div className="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-100">
-            <Clock className="w-4 h-4 text-indigo-600" />
+          <button
+            type="button"
+            data-alert-bell-trigger="true"
+            onClick={() => window.dispatchEvent(new CustomEvent('toggle-admin-alert-bell'))}
+            title="เปิดการแจ้งเตือน Admin Logistics (การจองใหม่และข้อความจากผู้โดยสาร)"
+            className={cn(
+              "relative flex items-center gap-2 px-3.5 py-2 rounded-xl font-bold text-xs transition-all border",
+              alertCounts.unreadCount > 0
+                ? "bg-amber-50 text-amber-900 border-amber-300 shadow-sm hover:bg-amber-100"
+                : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+            )}
+          >
+            {alertCounts.unreadCount > 0 ? (
+              <BellRing className="w-4 h-4 text-amber-600 animate-bounce" />
+            ) : (
+              <Bell className="w-4 h-4 text-slate-500" />
+            )}
+            <span>Alert Bell</span>
+            {alertCounts.unreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black leading-none tabular-nums">
+                {alertCounts.unreadCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryScope('all');
+              setActiveTab('history');
+            }}
+            title="คลิกเพื่อตรวจสอบและรีวิวประวัติการเดินทาง & ค่าเดินทาง (Click to check & review history)"
+            className="flex items-center gap-2 bg-slate-50 hover:bg-indigo-50 px-3 py-2 rounded-xl border border-slate-200 hover:border-indigo-300 transition-all cursor-pointer group"
+          >
+            <Clock className="w-4 h-4 text-indigo-600 group-hover:scale-110 transition-transform" />
             <span className="text-xs font-black text-slate-700 tabular-nums lowercase">
               {format(currentTime, 'dd MMM | HH:mm:ss', { locale: th })}
             </span>
-          </div>
+            <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded-md text-[10px] font-black flex items-center gap-1">
+              <History className="w-3 h-3" /> History ({registrations.length})
+            </span>
+          </button>
           
           <div className="h-8 w-px bg-slate-100 hidden lg:block" />
 
@@ -2075,19 +3408,23 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-2 rounded-2xl shadow-sm border border-slate-100 sticky top-24 z-40">
         <div className="flex flex-wrap gap-1">
           {[
-            { id: 'daily', label: 'Daily', icon: ClipboardList },
-            { id: 'schedules', label: 'Schedules', icon: Clock },
-            { id: 'tracking', label: 'Tracking', icon: Crosshair },
-            { id: 'history', label: 'History', icon: History },
-            { id: 'drivers', label: 'Drivers', icon: Users },
-            { id: 'vehicles', label: 'Vehicles', icon: Truck },
-            { id: 'users', label: 'Users', icon: ShieldCheck },
-            { id: 'logs', label: 'Logs', icon: FileText },
-            { id: 'settings', label: 'Settings', icon: MapIcon },
-          ].map((tab) => (
+            { id: 'daily', label: 'Daily', icon: ClipboardList, masterOnly: false, primaryMasterOnly: false },
+            { id: 'schedules', label: 'Schedules', icon: Clock, masterOnly: false, primaryMasterOnly: false },
+            { id: 'tracking', label: 'Tracking', icon: Crosshair, masterOnly: false, primaryMasterOnly: false },
+            { id: 'history', label: 'History', icon: History, masterOnly: false, primaryMasterOnly: false },
+            { id: 'drivers', label: 'Drivers', icon: Users, masterOnly: true, primaryMasterOnly: false },
+            { id: 'vehicles', label: 'Vehicles', icon: Truck, masterOnly: true, primaryMasterOnly: false },
+            { id: 'users', label: 'Users', icon: ShieldCheck, masterOnly: true, primaryMasterOnly: false },
+            { id: 'admins', label: 'Admins & Permissions', icon: KeyRound, masterOnly: true, primaryMasterOnly: true },
+            { id: 'logs', label: 'Logs', icon: FileText, masterOnly: true, primaryMasterOnly: false },
+            { id: 'settings', label: 'Settings', icon: MapIcon, masterOnly: true, primaryMasterOnly: false },
+          ]
+            .filter((tab) => (tab.primaryMasterOnly ? isPrimaryMasterAdmin : isMasterAdmin || !tab.masterOnly))
+            .map((tab) => (
             <button 
               key={tab.id}
               onClick={() => setActiveTab(tab.id as any)}
+              title={tab.primaryMasterOnly ? 'เฉพาะ Niti Nopmak เท่านั้น' : undefined}
               className={cn(
                 "px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-2 transition-all",
                 activeTab === tab.id ? "bg-indigo-600 text-white shadow-lg shadow-indigo-100" : "text-slate-500 hover:bg-slate-50"
@@ -2095,6 +3432,22 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
             >
               <tab.icon className="w-4 h-4" />
               {tab.label}
+              {(tab.id === 'history' || tab.id === 'users') && activeCostDiscussionCount > 0 && (
+                <span className={cn(
+                  "px-1.5 py-0.5 rounded-full text-[9px] font-black",
+                  activeTab === tab.id ? "bg-white text-indigo-700" : "bg-amber-100 text-amber-800"
+                )}>
+                  {activeCostDiscussionCount}
+                </span>
+              )}
+              {tab.id === 'admins' && (
+                <span className={cn(
+                  "px-1.5 py-0.5 rounded-full text-[9px] font-black",
+                  activeTab === tab.id ? "bg-white text-indigo-700" : "bg-indigo-100 text-indigo-700"
+                )}>
+                  {discoveredAdmins.filter((a) => a.status === 'active').length}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -2111,7 +3464,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
               <MapIcon className="w-4 h-4" />
               {showMap ? 'Hide Map' : 'Show Map'}
             </button>
-            <div className="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
+            <div className="flex flex-wrap items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
               <input 
                 type="checkbox" 
                 id="showAll" 
@@ -2120,7 +3473,7 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                 className="w-3.5 h-3.5 text-indigo-600 rounded border-gray-300 focus:ring-indigo-500"
               />
               <label htmlFor="showAll" className="text-[10px] font-black text-slate-500 cursor-pointer">ALL</label>
-              <div className="h-4 w-px bg-slate-200 mx-1" />
+              <div className="h-4 w-px bg-slate-200 mx-0.5" />
               <input 
                 type="date" 
                 value={selectedDate}
@@ -2130,14 +3483,27 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                 }}
                 className="bg-transparent border-none focus:ring-0 outline-none text-[11px] font-black text-indigo-900"
               />
+              <div className="h-4 w-px bg-slate-200 mx-0.5" />
+              <button
+                type="button"
+                onClick={() => setShowBookingCalendar(true)}
+                title="ขยายปฏิทินดูวันที่มีงานจองรถของลูกค้า เพื่อกดคุยงาน นัดหมาย และเสนอราคา"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black shadow-xs transition-all cursor-pointer"
+              >
+                <CalendarCheck className="w-3.5 h-3.5" />
+                <span>ปฏิทินงาน</span>
+                <Maximize2 className="w-3 h-3 opacity-80" />
+              </button>
             </div>
-            <button
+            {isMasterAdmin && (
+              <button
                 onClick={handleAutoAssignAll}
                 className="flex items-center gap-2 bg-amber-400 text-amber-900 px-3 py-2 rounded-xl font-black text-[11px] uppercase hover:bg-amber-500 transition-all shadow-sm"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 Auto-Fleet
               </button>
+            )}
           </div>
         )}
       </div>
@@ -2187,6 +3553,21 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                   <Crosshair className="w-4 h-4" />
                   Re-center
                 </button>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={coordSearch}
+                    onChange={(e) => setCoordSearch(e.target.value)}
+                    placeholder="lat, lng (e.g. 7.013, 100.368)"
+                    className="px-3 py-2 border border-gray-200 rounded-xl text-sm w-64 shadow-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                  <button
+                    onClick={handleCoordSearch}
+                    className="px-4 py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg hover:bg-indigo-700 transition-all"
+                  >
+                    Search
+                  </button>
+                </div>
                 {(isEditingPoints || isEditingDestinations) && (
                   <div className="bg-white/90 backdrop-blur p-3 rounded-xl border border-red-100 text-[10px] font-bold text-red-600 shadow-lg">
                     TIP: Click on map to add {isEditingPoints ? 'pickup point' : 'destination'}. Drag any marker to move.
@@ -2339,6 +3720,78 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                   </Marker>
                 ))}
 
+                {/* Searched Coordinate Point Marker */}
+                {searchedCoord && (
+                  <Marker position={searchedCoord} icon={SearchedLocationIcon}>
+                    <Popup>
+                      <div className="p-2 text-center space-y-2 min-w-[180px]">
+                        <p className="font-black text-red-600 text-xs">🎯 ตำแหน่งที่ค้นหา (Searched Point)</p>
+                        <p className="font-mono text-xs text-slate-700 bg-slate-50 py-1 rounded border border-slate-200">
+                          {searchedCoord[0].toFixed(5)}, {searchedCoord[1].toFixed(5)}
+                        </p>
+                        <button
+                          onClick={() => {
+                            setNewPoint(prev => ({ ...prev, lat: searchedCoord[0].toString(), lng: searchedCoord[1].toString() }));
+                            setShowAddPointForm(true);
+                          }}
+                          className="w-full py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[10px] font-bold shadow-sm transition-all"
+                        >
+                          + สร้างจุดรับที่พิกัดนี้ (Add Point)
+                        </button>
+                      </div>
+                    </Popup>
+                  </Marker>
+                )}
+
+                {/* Real-time Passenger Call / GPS Locations */}
+                {filteredRegs.filter(r => r.location?.latitude && r.location?.longitude).map((pReg) => (
+                  <Marker 
+                    key={`p-loc-${pReg.id}`} 
+                    position={[pReg.location!.latitude, pReg.location!.longitude]}
+                    icon={PassengerCallIcon}
+                  >
+                    <Popup>
+                      <div className="p-2 space-y-2 min-w-[220px]">
+                        <div className="flex items-center gap-1.5 text-xs font-black text-red-600 border-b pb-1">
+                          <Radio className="w-3.5 h-3.5" />
+                          <span>{pReg.isCallDriver ? '⚡ เรียกรถด่วน (Call Driver)' : 'พิกัดรับผู้โดยสาร'}</span>
+                        </div>
+                        <div>
+                          <p className="font-bold text-slate-900 text-xs">{pReg.fullName}</p>
+                          <p className="text-[11px] text-slate-600 font-bold">ไปยัง: {pReg.destination}</p>
+                          <p className="text-[10px] font-mono text-slate-500">
+                            พิกัด: {pReg.location!.latitude.toFixed(5)}, {pReg.location!.longitude.toFixed(5)}
+                          </p>
+                          {pReg.passengerLocationNotes && (
+                            <p className="text-[10px] text-amber-700 italic mt-0.5">
+                              จุดสังเกต: {pReg.passengerLocationNotes}
+                            </p>
+                          )}
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-bold text-slate-400 uppercase">สั่งการคนขับ (Assign Driver)</label>
+                          <DriverSelector 
+                            drivers={drivers}
+                            selectedDriverId={drivers.find(d => d.name === pReg.driverName)?.id}
+                            onSelect={(id) => pReg.id && handleDriverSelect(pReg.id, id)}
+                            workload={driverWorkload}
+                            targetDestination={pReg.destination}
+                            availabilitySlots={driverAvailability}
+                            ticketDate={pReg.travelDate}
+                            userProfiles={userProfiles}
+                          />
+                        </div>
+                        <button
+                          onClick={() => window.open(`https://www.google.com/maps/dir/?api=1&destination=${pReg.location!.latitude},${pReg.location!.longitude}`, '_blank')}
+                          className="w-full py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-[10px] font-bold text-center"
+                        >
+                          เปิด Google Maps นำทาง
+                        </button>
+                      </div>
+                    </Popup>
+                  </Marker>
+                ))}
+
                 {/* Employee Markers removed as per request */}
               </MapContainer>
             </div>
@@ -2479,17 +3932,85 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
             <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
               <ClipboardList className="w-6 h-6 text-indigo-500" /> Passenger List
             </h3>
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-              <input 
-                type="text"
-                placeholder="Search passenger, driver or id..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-sm transition-all"
-              />
+            <div className="flex flex-wrap items-center gap-2.5 flex-1 justify-end">
+              {isMasterAdmin ? (
+                <select
+                  value={adminOwnerFilter}
+                  onChange={(e) => setAdminOwnerFilter(e.target.value)}
+                  aria-label="Filter by Admin Owner"
+                  className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="all">ผู้รับผิดชอบ: ทั้งหมด</option>
+                  <option value="mine">งานของฉัน ({currentAdminDisplayName})</option>
+                  <option value="unassigned">ยังไม่ระบุ Admin ผู้รับผิดชอบ</option>
+                  {adminOptions.map((adm) => (
+                    <option key={adm.email} value={adm.email}>
+                      {adm.name} [{adm.adminLevel === 'logistic' ? 'Logistic' : 'Master'}] ({adminOpenWorkload[adm.email.toLowerCase()] || 0} Open)
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-xs font-bold">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>แสดงเฉพาะงานที่ได้รับมอบหมาย ({filteredRegs.length})</span>
+                </span>
+              )}
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <input 
+                  type="text"
+                  placeholder="Search passenger, driver, admin or id..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-sm transition-all"
+                />
+              </div>
             </div>
           </div>
+
+          {/* Urgent Call Driver & Rejected Alerts Banner */}
+          {(() => {
+            const urgentCalls = filteredRegs.filter(r => (r.isCallDriver || r.bookingType === 'on_demand') && (r.status === 'pending' || !r.driverId));
+            const rejectedTickets = filteredRegs.filter(r => r.driverResponseStatus === 'rejected' || r.status === 'driver_rejected');
+            
+            if (urgentCalls.length === 0 && rejectedTickets.length === 0) return null;
+
+            return (
+              <div className="space-y-3">
+                {urgentCalls.length > 0 && (
+                  <div className="p-4 bg-gradient-to-r from-red-500 to-rose-600 text-white rounded-2xl shadow-lg shadow-red-100 flex items-center justify-between gap-4 animate-pulse">
+                    <div className="flex items-center gap-3">
+                      <Radio className="w-6 h-6 text-white shrink-0 animate-ping" />
+                      <div>
+                        <h4 className="font-black text-sm">
+                          ⚡ มีคำขอเรียกรถด่วน {urgentCalls.length} รายการ รอสั่งการคนขับ! (Urgent Call Driver)
+                        </h4>
+                        <p className="text-xs text-red-100 font-medium">
+                          ผู้โดยสารกดยืนยันพิกัด GPS รอให้ Admin เลือกคนขับไปรับโดยเร็วที่สุด
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {rejectedTickets.length > 0 && (
+                  <div className="p-4 bg-amber-500 text-white rounded-2xl shadow-lg shadow-amber-100 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <AlertCircle className="w-6 h-6 text-white shrink-0" />
+                      <div>
+                        <h4 className="font-black text-sm">
+                          คนขับปฏิเสธงาน {rejectedTickets.length} รายการ (Driver Rejected Tickets)
+                        </h4>
+                        <p className="text-xs text-amber-100 font-medium">
+                          โปรดตรวจสอบเหตุผลการปฏิเสธในตารางด้านล่าง และเลือกคนขับท่านอื่นแทนทันที
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
             <div 
               ref={tableRef}
@@ -2502,32 +4023,112 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                 isDragging ? "cursor-grabbing" : "cursor-grab"
               )}
             >
-              <table className="w-full text-left min-w-[1000px]">
+              <table className="w-full text-left min-w-[1150px]">
                 <thead>
                   <tr className="text-xs font-bold text-gray-400 uppercase tracking-wider bg-gray-50">
                     <th className="px-6 py-4">Passenger / Route</th>
                     <th className="px-6 py-4">Vehicle / Driver</th>
+                    <th className="px-6 py-4">Admin Owner</th>
                     <th className="px-6 py-4">Status / Delay</th>
                     <th className="px-6 py-4 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50">
                   {filteredRegs.map((reg) => (
-                    <tr key={reg.id} className="hover:bg-gray-50/50 transition-colors">
+                    <tr key={reg.id} className={cn(
+                      "hover:bg-gray-50/50 transition-colors",
+                      (reg.isCallDriver && reg.status === 'pending') ? "bg-red-50/30" :
+                      reg.driverResponseStatus === 'rejected' ? "bg-red-50/40" : ""
+                    )}>
                       <td className="px-6 py-4">
                         <div className="flex flex-col gap-3">
                           <div className="flex flex-col border-b border-gray-100 pb-2 mb-1">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-bold text-gray-900">{reg.fullName}</span>
+                              {(() => {
+                                const liveProfile = userProfileByUid[reg.uid];
+                                const lvl = getPriorityLevel(
+                                  liveProfile?.priority ?? reg.priority,
+                                  liveProfile?.priorityLevel ?? reg.priorityLevel
+                                );
+                                const remark = liveProfile?.priorityRemark ?? reg.priorityRemark;
+                                if (lvl === 'high') {
+                                  return (
+                                    <span
+                                      className="px-2 py-0.5 bg-rose-600 text-white rounded-md text-[9px] font-black uppercase tracking-wider shadow-sm"
+                                      title={remark || 'ผู้โดยสารใช้บริการประจำ (Priority Service First)'}
+                                    >
+                                      HIGH PRIORITY · บริการก่อน{remark ? ` (${remark})` : ''}
+                                    </span>
+                                  );
+                                }
+                                if (lvl === 'medium') {
+                                  return (
+                                    <span
+                                      className="px-2 py-0.5 bg-amber-100 text-amber-800 border border-amber-200 rounded-md text-[9px] font-black uppercase tracking-wider"
+                                      title={remark || 'ผู้โดยสารใช้บริการสม่ำเสมอ'}
+                                    >
+                                      MEDIUM{remark ? ` · ${remark}` : ''}
+                                    </span>
+                                  );
+                                }
+                                return remark ? (
+                                  <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded-md text-[9px] font-bold">
+                                    LOW · {remark}
+                                  </span>
+                                ) : null;
+                              })()}
                               <span className="text-[10px] font-mono bg-indigo-50 text-indigo-600 px-1.5 py-0.5 rounded border border-indigo-100" title="Booking ID">
                                 #{reg.id?.substring(0, 8).toUpperCase()}
                               </span>
+                              {(reg.isCallDriver || reg.bookingType === 'on_demand') && (
+                                <span className="px-2 py-0.5 bg-red-100 text-red-700 rounded-md text-[9px] font-black uppercase tracking-wider flex items-center gap-1 animate-pulse">
+                                  <Radio className="w-2.5 h-2.5" /> เรียกรถด่วน (Call Driver)
+                                </span>
+                              )}
                             </div>
-                            <div className="flex items-center gap-2 text-xs text-gray-500">
+                            <div className="flex items-center gap-2 text-xs text-gray-500 flex-wrap">
                                <Phone className="w-3 h-3 text-gray-300" />
-                               {reg.phoneNumber}
+                               <a href={`tel:${reg.phoneNumber}`} className="text-indigo-600 hover:underline">{reg.phoneNumber}</a>
+                            </div>
+                            <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100 text-[10px] font-black">
+                                <Users className="w-3 h-3" /> {reg.passengerCount ?? 1} ผู้โดยสาร
+                              </span>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-black">
+                                <Luggage className="w-3 h-3" /> {reg.baggageCount ?? 0} สัมภาระ
+                              </span>
+                              {((reg.passengerCount ?? 1) > 4 || (reg.baggageCount ?? 0) > 4) && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-black">
+                                  {(reg.passengerCount ?? 1) > 11 || (reg.baggageCount ?? 0) > 12 ? 'แนะนำรถบัส' : 'แนะนำรถตู้ (Van)'}
+                                </span>
+                              )}
                             </div>
                           </div>
+
+                          {/* Confirmed Passenger GPS Coordinates */}
+                          {reg.location?.latitude && reg.location?.longitude && (
+                            <div className="p-2.5 bg-red-50/70 border border-red-200 rounded-xl text-xs space-y-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-black text-slate-800 flex items-center gap-1">
+                                  <MapPin className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                                  GPS: {reg.location.latitude.toFixed(5)}, {reg.location.longitude.toFixed(5)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => window.open(`https://www.google.com/maps/dir/?api=1&destination=${reg.location!.latitude},${reg.location!.longitude}`, '_blank')}
+                                  className="px-2 py-0.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-[10px] font-black transition-all flex items-center gap-1"
+                                >
+                                  เปิดแผนที่ GPS
+                                </button>
+                              </div>
+                              {reg.passengerLocationNotes && (
+                                <p className="text-[10px] text-amber-800 font-medium">
+                                  จุดสังเกต: {reg.passengerLocationNotes}
+                                </p>
+                              )}
+                            </div>
+                          )}
 
                           <div className="flex flex-col gap-2">
                             <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest pl-1">Pickup Point</label>
@@ -2537,23 +4138,66 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                               className="text-xs font-bold border border-gray-200 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 bg-white"
                             >
                               <option value="Pending Admin Assignment">Assign Pickup Point</option>
+                              {reg.pickupPoint && reg.pickupPoint !== 'Pending Admin Assignment' && !pickupPoints.some(p => p.name === reg.pickupPoint) && (
+                                <option value={reg.pickupPoint}>{reg.pickupPoint}</option>
+                              )}
                               {pickupPoints.map(p => (
                                 <option key={p.id} value={p.name}>{p.name}</option>
                               ))}
                             </select>
+                            {reg.pickupAddress && (
+                              <p className="text-[10px] text-slate-500 pl-1 max-w-xs truncate" title={reg.pickupAddress}>
+                                📍 {reg.pickupAddress}
+                              </p>
+                            )}
                             <div className="flex items-center gap-1.5 pl-1">
-                              <MapPin className="w-3.5 h-3.5 text-indigo-500" />
-                              <div className="flex flex-col gap-1">
+                              <MapPin className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                              <div className="flex flex-col gap-1 flex-1 min-w-0">
                                 <span className="text-[10px] text-gray-400 font-bold uppercase tracking-widest pl-1">Destination</span>
                                 <select 
                                   value={reg.destination}
                                   onChange={(e) => reg.id && handleDestinationUpdate(reg.id, e.target.value)}
                                   className="text-xs font-bold border border-gray-200 rounded-lg px-3 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 bg-white text-indigo-700"
                                 >
+                                  {reg.destination && !destinations.some(d => d.name === reg.destination) && (
+                                    <option value={reg.destination}>{reg.destination}</option>
+                                  )}
                                   {destinations.map(d => (
                                     <option key={d.id} value={d.name}>{d.name}</option>
                                   ))}
                                 </select>
+                                {reg.destinationAddress && (
+                                  <p className="text-[10px] text-slate-500 pl-1 max-w-xs truncate" title={reg.destinationAddress}>
+                                    🏁 {reg.destinationAddress}
+                                  </p>
+                                )}
+                                {reg.destinationLocation?.latitude && reg.destinationLocation?.longitude && (
+                                  <button
+                                    type="button"
+                                    onClick={() => window.open(`https://www.google.com/maps/search/?api=1&query=${reg.destinationLocation!.latitude},${reg.destinationLocation!.longitude}`, '_blank')}
+                                    className="self-start text-[10px] font-bold text-indigo-600 hover:underline pl-1"
+                                  >
+                                    เปิดพิกัดปลายทางใน Google Maps
+                                  </button>
+                                )}
+                                {reg.additionalDropPoints && reg.additionalDropPoints.length > 0 && (
+                                  <div className="mt-1 space-y-1 pl-1">
+                                    {reg.additionalDropPoints.map((dp, idx) => (
+                                      <div key={idx} className="text-[10px] bg-amber-50 text-amber-900 px-2 py-1 rounded-lg border border-amber-200 max-w-xs">
+                                        <span className="font-black">จุดส่งที่ {idx + 2}:</span> {dp.name}
+                                        {typeof dp.lat === 'number' && typeof dp.lng === 'number' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => window.open(`https://www.google.com/maps/search/?api=1&query=${dp.lat},${dp.lng}`, '_blank')}
+                                            className="ml-1.5 text-indigo-600 hover:underline font-bold"
+                                          >
+                                            (แผนที่)
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -2604,6 +4248,9 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                               onSelect={(id) => reg.id && handleDriverSelect(reg.id, id)}
                               workload={driverWorkload}
                               targetDestination={reg.destination}
+                              availabilitySlots={driverAvailability}
+                              ticketDate={reg.travelDate}
+                              userProfiles={userProfiles}
                               recommendedDriverId={
                                 (() => {
                                   const assignment = getAutoAssignmentForReg(reg);
@@ -2615,10 +4262,122 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                               type="text"
                               placeholder="Driver Name (Manual)"
                               defaultValue={reg.driverName || ""}
-                              onBlur={(e) => reg.id && handleDriverUpdate(reg.id, 'driverName', e.target.value)}
+                              onBlur={(e) => {
+                                const nextVal = e.target.value.trim();
+                                if (reg.id && nextVal !== (reg.driverName || '').trim()) {
+                                  handleDriverUpdate(reg.id, 'driverName', nextVal);
+                                }
+                              }}
                               className="w-full text-xs font-medium border border-gray-200 rounded px-2 py-1"
                             />
                           </div>
+
+                          {/* Driver Accept / Reject Status Indicators */}
+                          {reg.driverResponseStatus === 'accepted' && (
+                            <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-[11px] font-bold space-y-0.5">
+                              <div className="flex items-center gap-1 text-emerald-700">
+                                <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span>คนขับตอบรับงานแล้ว (Accepted)</span>
+                              </div>
+                              <p className="text-[10px] text-emerald-600 font-medium">
+                                ETA ถึงผู้โดยสาร: ~{reg.etaString || (reg.etaMinutes ? `${reg.etaMinutes} นาที` : '15 นาที')}
+                              </p>
+                            </div>
+                          )}
+
+                          {reg.driverResponseStatus === 'rejected' && (
+                            <div className="p-2 bg-red-50 border border-red-300 rounded-xl text-red-800 text-[11px] font-bold space-y-1">
+                              <div className="flex items-center gap-1 text-red-700">
+                                <X className="w-3.5 h-3.5 shrink-0" />
+                                <span>คนขับปฏิเสธงาน (Rejected)</span>
+                              </div>
+                              <p className="text-[10px] text-red-600 font-medium">
+                                เหตุผล: {reg.rejectionReason || 'ติดภารกิจอื่น'}
+                              </p>
+                              <p className="text-[9px] text-red-500 font-bold">
+                                👈 กรุณาเลือกคนขับท่านอื่นในเมนูด้านบนแทน
+                              </p>
+                            </div>
+                          )}
+
+                          {reg.driverId && (!reg.driverResponseStatus || reg.driverResponseStatus === 'pending') && (
+                            <div className="p-1.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-[10px] font-bold flex items-center gap-1 animate-pulse">
+                              <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                              <span>รอคนขับกดยืนยันรับงาน (Awaiting Driver)</span>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 align-top min-w-[210px]">
+                        <div className="flex flex-col gap-2">
+                          {isMasterAdmin ? (
+                            <>
+                              <AdminOwnerSelector
+                                admins={adminOptions}
+                                selectedAdminName={reg.assignedAdminName}
+                                selectedAdminEmail={reg.assignedAdminEmail}
+                                currentAdminEmail={currentUser?.email}
+                                currentAdminName={currentAdminDisplayName}
+                                openWorkload={adminOpenWorkload}
+                                completedWorkload={adminCompletedWorkload}
+                                onAssign={(admin) => reg.id && handleAssignTicketAdmin(reg.id, admin)}
+                              />
+                              {!reg.assignedAdminName && currentUser && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    reg.id &&
+                                    handleAssignTicketAdmin(reg.id, {
+                                      uid: currentUser.uid,
+                                      name: currentAdminDisplayName,
+                                      email: currentUser.email,
+                                    })
+                                  }
+                                  className="self-start px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-black flex items-center gap-1 transition-colors"
+                                >
+                                  <UserCheck className="w-3 h-3" /> รับงานนี้ (Claim)
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 text-[11px] font-bold">
+                              <UserCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                              <span className="truncate">{reg.assignedAdminName || currentAdminDisplayName}</span>
+                            </div>
+                          )}
+                          {reg.assignedAdminName && (
+                            <div className="text-[10px] text-slate-500 space-y-0.5 pl-0.5">
+                              {reg.assignedAdminEmail && (
+                                <p className="truncate max-w-[190px]" title={reg.assignedAdminEmail}>
+                                  {reg.assignedAdminEmail}
+                                </p>
+                              )}
+                              {reg.assignedAdminBy && (
+                                <p>
+                                  มอบหมายโดย: <span className="font-bold text-slate-700">{reg.assignedAdminBy}</span>
+                                  {reg.assignedAdminAt?.toDate ? ` · ${format(reg.assignedAdminAt.toDate(), 'dd/MM HH:mm')}` : ''}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                          {reg.status === 'completed' && (
+                            <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-0.5">
+                              <div className="flex items-center gap-1 text-[10px] font-black text-emerald-700">
+                                <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">
+                                  Owner: {reg.assignedAdminName || reg.completedByAdminName || 'Admin'}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-emerald-700 font-semibold">
+                                ปิดงานโดย: {reg.completedByAdminName || reg.assignedAdminName || 'Admin'}
+                              </p>
+                              {reg.completedAt?.toDate && (
+                                <p className="text-[9px] text-emerald-600">
+                                  {format(reg.completedAt.toDate(), 'dd MMM HH:mm')}
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </td>
                       <td className="px-6 py-4">
@@ -2633,12 +4392,13 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                               reg.status === 'acknowledged' ? "bg-green-100 text-green-600" :
                               reg.status === 'assigned' ? "bg-blue-100 text-blue-600" :
                               reg.status === 'en_route' ? "bg-purple-100 text-purple-600" :
-                              reg.status === 'completed' ? "bg-slate-100 text-slate-600" :
+                              reg.status === 'completed' ? "bg-emerald-100 text-emerald-700" :
+                              reg.status === 'driver_rejected' ? "bg-red-100 text-red-700 font-black ring-1 ring-red-300" :
                               reg.status === 'rejected' ? "bg-red-100 text-red-600" :
                               "bg-gray-100 text-gray-500"
                             )}
                           >
-                            {['pending', 'verified', 'acknowledged', 'assigned', 'en_route', 'completed', 'rejected'].map(s => (
+                            {['pending', 'verified', 'acknowledged', 'assigned', 'en_route', 'completed', 'driver_rejected', 'rejected'].map(s => (
                               <option key={s} value={s}>{s}</option>
                             ))}
                           </select>
@@ -2650,46 +4410,119 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                           <textarea 
                             placeholder="Delay/Update Message"
                             defaultValue={reg.delayMessage || ""}
-                            onBlur={(e) => reg.id && handleDriverUpdate(reg.id, 'delayMessage', e.target.value)}
+                            onBlur={(e) => {
+                              const nextVal = e.target.value.trim();
+                              if (reg.id && nextVal !== (reg.delayMessage || '').trim()) {
+                                handleDriverUpdate(reg.id, 'delayMessage', nextVal);
+                              }
+                            }}
                             className="w-full text-xs font-medium border border-gray-200 rounded px-2 py-1 resize-none"
                             rows={2}
                           />
                         </div>
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          {(reg.status === 'pending' || reg.status === 'acknowledged') && (
-                            <button 
-                              onClick={() => handleQuickConfirm(reg)}
-                              className="px-3 py-2 text-green-600 hover:bg-green-50 rounded-xl transition-all flex items-center gap-1.5 font-black text-xs uppercase"
-                              title="Verify & Set Pickup Time"
+                        <div className="flex flex-col items-end gap-2">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => setTripPlanReg(reg)}
+                              className={cn(
+                                "px-2.5 py-1.5 rounded-xl transition-all flex items-center gap-1 font-black text-[11px] border",
+                                reg.planStatus === 'driver_recommended'
+                                  ? "bg-sky-600 text-white border-sky-700 hover:bg-sky-700 shadow-sm animate-pulse"
+                                  : (reg.planStatus === 'admin_approved' || reg.planStatus === 'customer_approved')
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                                  : reg.planStatus === 'pending_customer_approval'
+                                  ? "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                                  : (reg.planStatus === 'admin_revision_requested' || reg.planStatus === 'customer_revision_requested')
+                                  ? "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100"
+                                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                              )}
+                              title="ตรวจสอบความพร้อมเส้นทาง จุดแวะพัก รถ และคนขับ เพื่ออนุมัติแผนการเดินทาง"
                             >
-                              <CheckCircle className="w-4 h-4" /> Verify
+                              <RouteIcon className="w-3.5 h-3.5" />
+                              {reg.planStatus === 'driver_recommended'
+                                ? 'ตรวจ & อนุมัติแผน'
+                                : (reg.planStatus === 'admin_approved' || reg.planStatus === 'customer_approved')
+                                ? (reg.planDriverAcknowledged ? 'อนุมัติแล้ว · คนขับรับทราบ' : 'อนุมัติแล้ว · รอคนขับรับทราบ')
+                                : reg.planStatus === 'pending_customer_approval'
+                                ? 'รอ Admin ตรวจอนุมัติ'
+                                : (reg.planStatus === 'admin_revision_requested' || reg.planStatus === 'customer_revision_requested')
+                                ? 'ส่งกลับแก้แผน'
+                                : 'ตรวจ & อนุมัติแผน'}
                             </button>
-                          )}
-                          <button 
-                            onClick={() => reg.id && handleReplyMessage(reg.id)}
-                            className="px-3 py-2 text-blue-600 hover:bg-blue-50 rounded-xl transition-all flex items-center gap-1.5 font-black text-xs uppercase"
-                            title="Reply to Passenger"
-                          >
-                            <AlertCircle className="w-4 h-4" /> Reply
-                          </button>
-                          {reg.status === 'pending' && (
-                            <button 
-                              onClick={() => reg.id && handleReject(reg.id)}
-                              className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
-                              title="Reject"
+                            <button
+                              type="button"
+                              onClick={() => setReviewReg(reg)}
+                              className="px-2.5 py-1.5 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all flex items-center gap-1 font-bold text-[11px]"
+                              title="ตรวจสอบรายละเอียดและประวัติการจอง"
                             >
-                              <XCircle className="w-4 h-4" />
+                              <Eye className="w-3.5 h-3.5" /> Review
                             </button>
-                          )}
-                          <button 
-                            onClick={() => reg.id && handleDelete(reg.id)}
-                            className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => setChatCostReg(reg)}
+                              className={cn(
+                                "px-2.5 py-1.5 rounded-xl transition-all flex items-center gap-1 font-black text-[11px]",
+                                reg.costStatus === 'confirmed'
+                                  ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200"
+                                  : reg.costStatus === 'negotiating'
+                                  ? "bg-amber-100 text-amber-800 hover:bg-amber-200 border border-amber-300"
+                                  : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200"
+                              )}
+                              title="แชทกับผู้โดยสารและเสนอราคาค่าเดินทาง"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              {reg.estimatedCost !== undefined && reg.estimatedCost !== null
+                                ? `฿${reg.estimatedCost.toLocaleString()}`
+                                : 'Chat & Cost'}
+                            </button>
+                          </div>
+                          <div className="flex items-center justify-end gap-2 flex-wrap">
+                            {(reg.status === 'pending' || reg.status === 'acknowledged') && (
+                              <button 
+                                onClick={() => handleQuickConfirm(reg)}
+                                className="px-3 py-1.5 text-green-600 hover:bg-green-50 rounded-xl transition-all flex items-center gap-1 font-black text-xs uppercase"
+                                title="Verify & Set Pickup Time"
+                              >
+                                <CheckCircle className="w-4 h-4" /> Verify
+                              </button>
+                            )}
+                            {reg.status !== 'completed' && reg.status !== 'rejected' && reg.status !== 'cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => reg.id && handleStatusUpdate(reg.id, 'completed')}
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all flex items-center gap-1 font-black text-[11px] shadow-sm"
+                                title="ปิดงานและบันทึกชื่อ Admin ผู้รับผิดชอบ"
+                              >
+                                <CheckCircle className="w-3.5 h-3.5" /> ปิดงาน
+                              </button>
+                            )}
+                            <button 
+                              onClick={() => reg.id && handleReplyMessage(reg.id)}
+                              className="px-3 py-1.5 text-blue-600 hover:bg-blue-50 rounded-xl transition-all flex items-center gap-1 font-black text-xs uppercase"
+                              title="Send Quick Status Note"
+                            >
+                              <AlertCircle className="w-4 h-4" /> Reply
+                            </button>
+                            {reg.status === 'pending' && (
+                              <button 
+                                onClick={() => reg.id && handleReject(reg.id)}
+                                className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
+                                title="Reject"
+                              >
+                                <XCircle className="w-4 h-4" />
+                              </button>
+                            )}
+                            <button 
+                              onClick={() => reg.id && handleDelete(reg.id)}
+                              className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </td>
                     </tr>
@@ -2714,24 +4547,55 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
           animate={{ opacity: 1, y: 0 }}
           className="space-y-6"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-100 shadow-sm">
             <div className="flex flex-col gap-1">
               <h3 className="text-2xl font-black text-gray-800 flex items-center gap-2">
-                <History className="w-7 h-7 text-indigo-500" /> Booking History
+                <History className="w-7 h-7 text-indigo-500" /> Booking History & Cost Review
               </h3>
-              <p className="text-xs text-gray-400 font-medium ml-9">
-                Past traveler records ({historyRegs.length} entries)
+              <p className="text-xs text-gray-500 font-medium ml-9">
+                คลิกที่รายการใดก็ได้เพื่อตรวจสอบรายละเอียดประวัติ แชทพูดคุย และยืนยันค่าเดินทาง ({displayedHistoryRegs.length} entries)
               </p>
             </div>
-            {isSuperAdmin && (
-              <button
-                onClick={handleCleanupHistory}
-                className="flex items-center gap-2 px-6 py-3 bg-red-50 text-red-600 rounded-2xl font-black text-xs hover:bg-red-600 hover:text-white transition-all shadow-sm border border-red-100"
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={historySearchTerm}
+                  onChange={(e) => setHistorySearchTerm(e.target.value)}
+                  placeholder="ค้นหาชื่อ, เบอร์โทร, จุดรับ-ส่ง..."
+                  className="pl-9 pr-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500 w-52"
+                />
+              </div>
+              <select
+                value={historyScope}
+                onChange={(e) => setHistoryScope(e.target.value as any)}
+                className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500"
               >
-                <Trash2 className="w-4 h-4" />
-                Cleanup Records (30+ Days)
-              </button>
-            )}
+                <option value="all">ทุกทริป ({registrations.length})</option>
+                <option value="past">เฉพาะทริปที่ผ่านมา ({historyRegs.length})</option>
+              </select>
+              <select
+                value={historyCostFilter}
+                onChange={(e) => setHistoryCostFilter(e.target.value as any)}
+                className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="all">ค่าเดินทาง: ทั้งหมด</option>
+                <option value="unquoted">ยังไม่เสนอราคา</option>
+                <option value="quoted">รอยืนยันราคา</option>
+                <option value="negotiating">กำลังเจรจา / แชท</option>
+                <option value="confirmed">ยืนยันราคาแล้ว</option>
+              </select>
+              {isSuperAdmin && (
+                <button
+                  onClick={handleCleanupHistory}
+                  className="flex items-center gap-2 px-4 py-2 bg-red-50 text-red-600 rounded-xl font-black text-xs hover:bg-red-600 hover:text-white transition-all shadow-sm border border-red-100"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Cleanup (30+ Days)
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -2742,13 +4606,18 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                     <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Date</th>
                     <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Employee</th>
                     <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Route</th>
-                    <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Vehicle</th>
+                    <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Vehicle / Cost</th>
                     <th className="px-6 py-4 text-sm font-black text-gray-500 uppercase tracking-widest">Status</th>
+                    <th className="px-6 py-4 text-right text-sm font-black text-gray-500 uppercase tracking-widest">Review & Chat</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50">
-                  {historyRegs.map((reg) => (
-                    <tr key={reg.id} className="hover:bg-gray-50/50 transition-colors">
+                  {displayedHistoryRegs.map((reg) => (
+                    <tr
+                      key={reg.id}
+                      onClick={() => setReviewReg(reg)}
+                      className="hover:bg-indigo-50/40 transition-colors cursor-pointer"
+                    >
                       <td className="px-6 py-5">
                         <span className="text-sm font-bold text-gray-900">
                           {new Date(reg.travelDate).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit' })}
@@ -2773,28 +4642,96 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                       <td className="px-6 py-5">
                         <div className="flex flex-col">
                           <span className="text-sm font-medium text-gray-700">{reg.pickupPoint}</span>
-                          <span className="text-xs text-indigo-500 font-bold">→ {reg.destination}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs text-indigo-500 font-bold">→ {reg.destination}</span>
+                            {reg.tripScope === 'outside_city' && (
+                              <span className="text-[10px] font-black bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded border border-amber-200">
+                                นอกเมือง (24h)
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td className="px-6 py-5">
-                        <span className="text-sm text-gray-600">{reg.vehicleAssigned || '-'}</span>
+                        <div className="flex flex-col gap-1">
+                          <span className="text-sm text-gray-600">{reg.vehicleAssigned || '-'}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {reg.estimatedCost !== undefined && reg.estimatedCost !== null ? (
+                              <span className="text-xs font-black text-indigo-700">
+                                ฿{reg.estimatedCost.toLocaleString()}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">ยังไม่ระบุราคา</span>
+                            )}
+                            {reg.costStatus === 'confirmed' && (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-black">
+                                Confirmed
+                              </span>
+                            )}
+                            {reg.costStatus === 'quoted' && (
+                              <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-black">
+                                Quoted
+                              </span>
+                            )}
+                            {reg.costStatus === 'negotiating' && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-black">
+                                Discussing
+                              </span>
+                            )}
+                          </div>
+                          {reg.lastChatMessage && (
+                            <span className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                              "{reg.lastChatMessage}"
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-6 py-5">
-                        <span className={cn(
-                          "px-3 py-1 rounded-full text-xs font-black uppercase",
-                          reg.status === 'completed' ? "bg-green-100 text-green-600" :
-                          reg.status === 'rejected' ? "bg-red-100 text-red-600" :
-                          "bg-gray-100 text-gray-500"
-                        )}>
-                          {reg.status}
-                        </span>
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span className={cn(
+                            "px-3 py-1 rounded-full text-xs font-black uppercase",
+                            reg.status === 'completed' ? "bg-green-100 text-green-600" :
+                            reg.status === 'rejected' ? "bg-red-100 text-red-600" :
+                            "bg-gray-100 text-gray-500"
+                          )}>
+                            {reg.status}
+                          </span>
+                          {reg.assignedAdminName && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                              <UserCheck className="w-3 h-3 shrink-0" /> Owner: {reg.assignedAdminName}
+                            </span>
+                          )}
+                          {reg.status === 'completed' && reg.completedByAdminName && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                              <CheckCircle className="w-3 h-3 shrink-0" /> ปิดงานโดย: {reg.completedByAdminName}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-6 py-5 text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setReviewReg(reg)}
+                            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1 transition-all"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> ตรวจสอบ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setChatCostReg(reg)}
+                            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-1 shadow-sm transition-all"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" /> แชท & ค่าเดินทาง
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
-                  {historyRegs.length === 0 && (
+                  {displayedHistoryRegs.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="px-6 py-20 text-center text-gray-400 italic">
-                        ไม่พบประวัติการจองในอดีต
+                      <td colSpan={6} className="px-6 py-20 text-center text-gray-400 italic">
+                        ไม่พบประวัติการจองตามเงื่อนไขที่เลือก
                       </td>
                     </tr>
                   )}
@@ -2809,7 +4746,22 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
           animate={{ opacity: 1, y: 0 }}
           className="space-y-8"
         >
-          <div className="flex items-center justify-between">
+          <DriverScheduleBoard
+            mode="admin"
+            drivers={drivers}
+            vehicles={vehicles}
+            userProfiles={userProfiles}
+            availabilitySlots={driverAvailability}
+            registrations={registrations}
+            onSaveAvailability={handleSaveDriverAvailability}
+            onClearAvailability={handleClearDriverAvailability}
+            onAssignTicketToDriver={handleAssignTicketFromSchedule}
+            onOpenTripPlan={(reg) => setTripPlanReg(reg)}
+            canEditAvailability={isMasterAdmin}
+            isQuotaExceeded={isQuotaExceeded}
+          />
+
+          <div className="flex items-center justify-between pt-2">
             <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
               <Clock className="w-6 h-6 text-indigo-500" /> Driver Daily Schedules
             </h3>
@@ -2873,7 +4825,25 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                             <td className="py-2 font-bold text-indigo-600">{reg.pickupTime || '--:--'}</td>
                             <td className="py-2">{reg.fullName}</td>
                             <td className="py-2">{reg.pickupPoint}</td>
-                            <td className="py-2 font-medium">{reg.destination}</td>
+                            <td className="py-2 font-medium">
+                              <div className="flex items-center justify-between gap-2">
+                                <span>{reg.destination}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setTripPlanReg(reg)}
+                                  className={cn(
+                                    "px-2 py-0.5 rounded-md text-[10px] font-black border shrink-0",
+                                    getTripPlanStatusMeta(reg.planStatus).badgeClass
+                                  )}
+                                >
+                                  {reg.planStatus && reg.planStatus !== 'none'
+                                    ? (reg.planStatus === 'admin_approved' || reg.planStatus === 'customer_approved')
+                                      ? (reg.planDriverAcknowledged ? 'อนุมัติ · คนขับรับทราบแล้ว' : 'อนุมัติ · รอคนขับรับทราบ')
+                                      : getTripPlanStatusMeta(reg.planStatus).shortLabel
+                                    : 'แผนเส้นทาง'}
+                                </button>
+                              </div>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -3085,10 +5055,104 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
         <motion.div 
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
-          className="max-w-4xl mx-auto"
+          className="w-full max-w-[1600px] mx-auto"
         >
-          {/* Drivers Management */}
+          {/* Drivers Availability Timeline & Management */}
           <div className="space-y-6">
+            <DriverScheduleBoard
+              mode="admin"
+              drivers={drivers}
+              vehicles={vehicles}
+              userProfiles={userProfiles}
+              availabilitySlots={driverAvailability}
+              registrations={registrations}
+              onSaveAvailability={handleSaveDriverAvailability}
+              onClearAvailability={handleClearDriverAvailability}
+              onAssignTicketToDriver={handleAssignTicketFromSchedule}
+              onOpenTripPlan={(reg) => setTripPlanReg(reg)}
+              canEditAvailability={isMasterAdmin}
+              isQuotaExceeded={isQuotaExceeded}
+            />
+
+            {/* Pending Driver Training & Assessment Applications */}
+            {driverApplications.filter((a) => a.status === 'pending').length > 0 && (
+              <div className="bg-amber-50/80 p-6 rounded-3xl border border-amber-200 shadow-sm space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-amber-900">
+                    <ShieldCheck className="w-5 h-5 text-amber-700" />
+                    <h4 className="font-black text-sm uppercase tracking-wider">
+                      Pending Driver Training Applications ({driverApplications.filter((a) => a.status === 'pending').length})
+                    </h4>
+                  </div>
+                  <span className="text-[11px] font-bold text-amber-800">
+                    Defensive Driving · F.L.O.W.E.R.S · 16-Hr Rule
+                  </span>
+                </div>
+
+                <div className="space-y-3">
+                  {driverApplications
+                    .filter((a) => a.status === 'pending')
+                    .map((app) => (
+                      <div
+                        key={app.id}
+                        className="bg-white p-4 rounded-2xl border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-black text-slate-900 text-sm">{app.driverName}</p>
+                            <span className="text-xs text-slate-500">· {app.phoneNumber}</span>
+                            <span className="text-xs text-slate-500">· {app.vehiclePlate} ({app.vehicleType})</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                            {typeof app.assessmentScore === 'number' ? (
+                              <span
+                                className={cn(
+                                  app.assessmentPassed ? 'text-emerald-700' : 'text-amber-700'
+                                )}
+                              >
+                                คะแนนประเมิน {app.assessmentScore}% ({app.assessmentCorrectCount}/{app.assessmentTotalCount})
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">ใบสมัครทั่วไป</span>
+                            )}
+                            {app.flowersInspectionMastered && (
+                              <span className="text-indigo-700">· F.L.O.W.E.R.S ✓</span>
+                            )}
+                            {app.sixteenHourRuleAcknowledged && (
+                              <span className="text-emerald-700">· 16-Hr Rule ✓</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setViewingApp(app)}
+                            className="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold"
+                          >
+                            รายละเอียด
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleApproveApplication(app)}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                          >
+                            อนุมัติคนขับ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRejectApplication(app)}
+                            className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold"
+                          >
+                            ปฏิเสธ
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col gap-4">
               <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-4">
                 <div className="flex items-center gap-2 text-indigo-600">
@@ -3495,10 +5559,67 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
           animate={{ opacity: 1, y: 0 }}
           className="space-y-6"
         >
-          <div className="flex items-center justify-between">
-            <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
-              <ShieldCheck className="w-6 h-6 text-indigo-500" /> User Management
-            </h3>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-100 shadow-sm">
+            <div>
+              <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                <ShieldCheck className="w-6 h-6 text-indigo-500" /> User Management & History Review
+              </h3>
+              <p className="text-xs text-gray-500 mt-0.5">
+                กำหนดสิทธิ์ Google Maps Route และคลิกที่ชื่อผู้ใช้งานเพื่อตรวจสอบประวัติการเดินทาง แชทสอบถาม และยืนยันค่าเดินทาง
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={userSearchTerm}
+                  onChange={(e) => setUserSearchTerm(e.target.value)}
+                  placeholder="ค้นหาชื่อ, อีเมล, ตำแหน่ง..."
+                  className="pl-9 pr-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500 w-52"
+                />
+              </div>
+              <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+                {[
+                  { id: 'all', label: `ทั้งหมด (${userProfiles.length})` },
+                  { id: 'has_trips', label: 'มีประวัติทริป' },
+                  { id: 'pending_cost', label: `รอคุยค่าเดินทาง (${activeCostDiscussionCount})` },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setUserFilterMode(f.id as any)}
+                    className={cn(
+                      "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all",
+                      userFilterMode === f.id ? "bg-white text-indigo-700 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                    )}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <select
+                value={userPriorityFilter}
+                onChange={(e) => setUserPriorityFilter(e.target.value as any)}
+                className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500 text-slate-700"
+                title="กรองตามระดับ Priority"
+              >
+                <option value="all">Priority: ทั้งหมด</option>
+                <option value="high">High (บริการด่วนก่อน)</option>
+                <option value="medium">Medium (ใช้ประจำ)</option>
+                <option value="low">Low (ทั่วไป)</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryScope('all');
+                  setActiveTab('history');
+                }}
+                className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all"
+              >
+                <History className="w-3.5 h-3.5" /> ดูประวัติทั้งหมด
+              </button>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -3506,26 +5627,42 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
               <table className="w-full text-left">
                 <thead className="bg-gray-50 text-xs font-bold text-gray-400 uppercase">
                   <tr>
-                    <th className="px-6 py-4">User</th>
+                    <th className="px-6 py-4">User (คลิกดูประวัติ)</th>
                     <th className="px-6 py-4">Role/Position</th>
-                    <th className="px-6 py-4">Priority</th>
+                    <th className="px-6 py-4">Google Maps Route Access</th>
+                    <th className="px-6 py-4">Trip History & Cost Chat</th>
+                    <th className="px-6 py-4">
+                      <div>Priority Level & Remark</div>
+                      <span className="block text-[9px] font-medium normal-case text-slate-400 mt-0.5">
+                        เลือกระดับความถี่ (High / Medium / Low) เพื่อบริการก่อน
+                      </span>
+                    </th>
                     <th className="px-6 py-4">Last Activity</th>
                     <th className="px-6 py-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50">
-                  {userProfiles.map(profile => (
-                    <tr key={profile.uid} className="hover:bg-gray-50/50 transition-colors">
+                  {filteredUserProfiles.map(profile => {
+                    const stats = userTripStats[profile.uid] || { total: 0, pendingCostOrChat: 0, confirmedCost: 0 };
+                    return (
+                    <tr key={profile.uid} className="hover:bg-indigo-50/30 transition-colors">
                       <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600 font-bold text-xs uppercase">
+                        <button
+                          type="button"
+                          onClick={() => setReviewingUserProfile(profile)}
+                          className="flex items-center gap-3 text-left group"
+                          title="คลิกเพื่อตรวจสอบประวัติการจองและแชทของผู้ใช้นี้"
+                        >
+                          <div className="w-9 h-9 bg-indigo-100 group-hover:bg-indigo-600 group-hover:text-white rounded-full flex items-center justify-center text-indigo-600 font-bold text-xs uppercase transition-colors">
                             {profile.name?.[0] || profile.email[0]}
                           </div>
                           <div>
-                            <p className="font-bold text-gray-900 text-sm">{profile.name || 'Unnamed'}</p>
+                            <p className="font-bold text-gray-900 group-hover:text-indigo-700 text-sm transition-colors">
+                              {profile.name || 'Unnamed'}
+                            </p>
                             <p className="text-[10px] text-gray-500">{profile.email}</p>
                           </div>
-                        </div>
+                        </button>
                       </td>
                       <td className="px-6 py-4">
                         <div className="space-y-2">
@@ -3549,13 +5686,121 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                         </div>
                       </td>
                       <td className="px-6 py-4">
-                        <input
-                          type="number"
-                          placeholder="0"
-                          value={profile.priority || 0}
-                          onChange={(e) => handleUpdateUserProfile(profile.uid, { priority: parseInt(e.target.value) || 0 })}
-                          className="w-16 bg-gray-50 border border-gray-200 rounded px-2 py-1 text-[10px] font-bold focus:ring-1 focus:ring-indigo-500 outline-none"
-                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextVal = !profile.allowCustomBooking;
+                            await handleUpdateUserProfile(profile.uid, { allowCustomBooking: nextVal });
+                            logAction(
+                              'Toggle Custom Route Access',
+                              `userProfiles/${profile.uid}`,
+                              `${nextVal ? 'Enabled' : 'Disabled'} Google Maps pickup/destination booking for ${profile.email}`,
+                              profile.name
+                            );
+                          }}
+                          className={cn(
+                            "px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all flex items-center gap-1.5",
+                            profile.allowCustomBooking || profile.role === 'admin'
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                              : "bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100"
+                          )}
+                          disabled={profile.role === 'admin'}
+                          title={profile.role === 'admin' ? 'Admin มีสิทธิ์ใช้งานอยู่แล้ว' : 'คลิกเพื่อเปิด/ปิดสิทธิ์เลือกที่อยู่รับ-ส่งด้วย Google Maps'}
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                          {profile.role === 'admin'
+                            ? 'Admin (เปิดใช้งานอัตโนมัติ)'
+                            : profile.allowCustomBooking
+                            ? 'อนุญาต (Google Maps Route)'
+                            : 'ปิดใช้งาน (Admin Assign)'}
+                        </button>
+                      </td>
+                      <td className="px-6 py-4">
+                        <button
+                          type="button"
+                          onClick={() => setReviewingUserProfile(profile)}
+                          className={cn(
+                            "px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all",
+                            stats.pendingCostOrChat > 0
+                              ? "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                              : "bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100"
+                          )}
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          <span>ประวัติ ({stats.total})</span>
+                          {stats.pendingCostOrChat > 0 && (
+                            <span className="px-1.5 py-0.5 bg-amber-500 text-white rounded-full text-[9px] font-black">
+                              {stats.pendingCostOrChat} แชท/ราคา
+                            </span>
+                          )}
+                        </button>
+                      </td>
+                      <td className="px-6 py-4 min-w-[230px]">
+                        {(() => {
+                          const currentLevel = getPriorityLevel(profile.priority, profile.priorityLevel);
+                          const remarkVal =
+                            priorityRemarkDrafts[profile.uid] !== undefined
+                              ? priorityRemarkDrafts[profile.uid]
+                              : profile.priorityRemark || '';
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                                {(
+                                  [
+                                    { id: 'high', label: 'High', activeClass: 'bg-rose-600 text-white shadow-sm' },
+                                    { id: 'medium', label: 'Medium', activeClass: 'bg-amber-500 text-white shadow-sm' },
+                                    { id: 'low', label: 'Low', activeClass: 'bg-slate-600 text-white shadow-sm' },
+                                  ] as const
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => handleUpdateUserPriority(profile.uid, opt.id, remarkVal)}
+                                    className={cn(
+                                      "flex-1 px-2 py-1 rounded-lg text-[10px] font-black transition-all",
+                                      currentLevel === opt.id
+                                        ? opt.activeClass
+                                        : "text-slate-500 hover:text-slate-800 hover:bg-white/60"
+                                    )}
+                                    title={`ตั้งระดับ ${opt.label}${opt.id === 'high' ? ' (บริการด่วนก่อน)' : ''}`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <input
+                                type="text"
+                                placeholder="หมายเหตุบริการก่อน (เช่น ใช้รถประจำ)"
+                                value={remarkVal}
+                                onChange={(e) =>
+                                  setPriorityRemarkDrafts((prev) => ({ ...prev, [profile.uid]: e.target.value }))
+                                }
+                                onBlur={() => {
+                                  if (
+                                    priorityRemarkDrafts[profile.uid] !== undefined &&
+                                    priorityRemarkDrafts[profile.uid].trim() !== (profile.priorityRemark || '')
+                                  ) {
+                                    handleUpdateUserPriority(profile.uid, currentLevel, priorityRemarkDrafts[profile.uid]);
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1 text-[10px] font-medium text-slate-700 placeholder:text-slate-400 focus:ring-1 focus:ring-indigo-500 outline-none"
+                              />
+                              <p className="text-[9px] font-bold text-slate-400">
+                                {currentLevel === 'high'
+                                  ? '★ บริการลำดับแรก (Priority First)'
+                                  : currentLevel === 'medium'
+                                  ? '● ผู้โดยสารใช้บริการสม่ำเสมอ'
+                                  : '○ ลำดับบริการปกติ'}{' '}
+                                · {stats.total} ทริป
+                              </p>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-6 py-4 text-xs text-gray-500">
                         {profile.lastActive ? format(profile.lastActive.toDate(), 'dd MMM HH:mm', { locale: th }) : 'Never'}
@@ -3569,7 +5814,15 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
+                  {filteredUserProfiles.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-6 py-12 text-center text-gray-400 italic text-sm">
+                        ไม่พบข้อมูลผู้ใช้งานตามเงื่อนไขที่ค้นหา
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3969,6 +6222,533 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
             </div>
           )}
         </motion.div>
+      ) : activeTab === 'admins' && isPrimaryMasterAdmin ? (
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-6"
+        >
+          {/* Header & Legacy Sync Banner */}
+          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-black text-slate-900">
+                    Admin Directory &amp; Permission Control
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    ดึงรายชื่อแอดมินเดิมจากประวัติระบบ และกำหนดสิทธิ์การเข้าถึงระหว่าง Admin Master กับ Admin Logistic
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isSavingAdmin || isQuotaExceeded}
+                onClick={handleSyncLegacyAdminsToDirectory}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-2 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+              >
+                {isSavingAdmin ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+                <span>ซิงค์ข้อมูลแอดมินเก่าลงฐานข้อมูล ({discoveredAdmins.filter((a) => !a.sources.includes('admin_directory')).length} รายการใหม่)</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Permission Level Guide Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-5 rounded-2xl bg-gradient-to-br from-amber-50 to-orange-50/60 border border-amber-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 text-amber-950 text-xs font-black">
+                  <Crown className="w-3.5 h-3.5" /> Admin Master
+                </span>
+                <span className="text-xs font-black text-amber-900 tabular-nums">
+                  {discoveredAdmins.filter((a) => a.status === 'active' && a.adminLevel === 'master').length} คน
+                </span>
+              </div>
+              <p className="text-xs font-bold text-slate-800">ควบคุมระบบทั้งหมด (Full System Access)</p>
+              <ul className="text-[11px] text-slate-600 space-y-1 list-disc pl-4">
+                <li>เห็น Ticket ลูกค้าทุกคนทุกงาน และมอบหมาย/โอนงานให้ Admin Logistic ได้</li>
+                <li>จัดการสิทธิ์ Admin, ผู้ใช้งาน, คนขับรถ, รถ, จุดรับ-ส่ง, System Logs และ Settings</li>
+                <li>ใช้งานระบบ Auto-Fleet และลบ/ล้างประวัติข้อมูลได้</li>
+              </ul>
+            </div>
+
+            <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-50 to-indigo-50/60 border border-sky-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-600 text-white text-xs font-black">
+                  <Lock className="w-3.5 h-3.5" /> Admin Logistic
+                </span>
+                <span className="text-xs font-black text-sky-900 tabular-nums">
+                  {discoveredAdmins.filter((a) => a.status === 'active' && a.adminLevel === 'logistic').length} คน
+                </span>
+              </div>
+              <p className="text-xs font-bold text-slate-800">เห็นเฉพาะงาน Ticket ที่ได้รับมอบหมาย (Ticket-Scoped)</p>
+              <ul className="text-[11px] text-slate-600 space-y-1 list-disc pl-4">
+                <li>เห็นเฉพาะ Ticket ของลูกค้าที่ Admin Master มอบหมาย (Assign) ให้ดูแลเท่านั้น</li>
+                <li>ไม่เห็น Ticket ทั้งหมดของลูกค้าคนอื่น หรืองานที่ยังไม่ได้มอบหมาย</li>
+                <li>สามารถจัดรถ/คนขับ, แชทเสนอราคา, อนุมัติแผน และปิดงานเฉพาะ Ticket ที่รับผิดชอบได้</li>
+              </ul>
+            </div>
+          </div>
+
+          {/* Add / Update Admin Permission Form */}
+          <form
+            onSubmit={handleAddAdminFromForm}
+            className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-indigo-600" />
+                เพิ่มหรือกำหนดสิทธิ์ผู้ดูแลระบบ (Add / Configure Admin)
+              </h4>
+              <span className="text-[11px] text-slate-500">
+                สิทธิ์จะมีผลทันทีเมื่อผู้ดูแลเข้าสู่ระบบด้วย Google Account อีเมลที่ระบุ
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div className="md:col-span-3 space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 uppercase">Google Email *</label>
+                <input
+                  type="email"
+                  required
+                  value={adminForm.email}
+                  onChange={(e) => setAdminForm((prev) => ({ ...prev, email: e.target.value }))}
+                  placeholder="name@gmail.com"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 outline-none"
+                />
+              </div>
+              <div className="md:col-span-2 space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 uppercase">ชื่อผู้ดูแล</label>
+                <input
+                  type="text"
+                  value={adminForm.name}
+                  onChange={(e) => setAdminForm((prev) => ({ ...prev, name: e.target.value }))}
+                  placeholder="เช่น คุณเอ / Admin A"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 outline-none"
+                />
+              </div>
+              <div className="md:col-span-2 space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 uppercase">ตำแหน่ง / ฝ่าย</label>
+                <input
+                  type="text"
+                  value={adminForm.position}
+                  onChange={(e) => setAdminForm((prev) => ({ ...prev, position: e.target.value }))}
+                  placeholder="Logistics / Ops"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none"
+                />
+              </div>
+              <div className="md:col-span-3 space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 uppercase">ระดับสิทธิ์ (Permission Level)</label>
+                <select
+                  value={adminForm.adminLevel}
+                  onChange={(e) => setAdminForm((prev) => ({ ...prev, adminLevel: e.target.value as AdminLevel }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-black text-slate-900 focus:ring-2 focus:ring-indigo-500 outline-none"
+                >
+                  <option value="logistic">Admin Logistic (เห็นเฉพาะ Ticket ที่รับผิดชอบ)</option>
+                  <option value="master">Admin Master (ควบคุมระบบทั้งหมด)</option>
+                </select>
+              </div>
+              <div className="md:col-span-2 flex items-end">
+                <button
+                  type="submit"
+                  disabled={isSavingAdmin || isQuotaExceeded}
+                  className="w-full py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
+                >
+                  {isSavingAdmin ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserCheck className="w-4 h-4" />}
+                  <span>บันทึกสิทธิ์</span>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {/* Discovered Legacy & Active Admins Directory */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/60">
+              <div>
+                <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                  <UserCog className="w-4 h-4 text-indigo-600" />
+                  รายชื่อแอดมินทั้งหมดที่ดึงจากระบบและประวัติเก่า ({discoveredAdmins.length})
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  รวมรายชื่อจาก Super Admins เดิม, User Profiles, ประวัติการ Assign / ปิดงาน Ticket และ System Logs
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={adminSearchTerm}
+                    onChange={(e) => setAdminSearchTerm(e.target.value)}
+                    placeholder="ค้นหาชื่อ, อีเมล..."
+                    className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium outline-none focus:ring-2 focus:ring-indigo-500 w-48"
+                  />
+                </div>
+                <select
+                  value={adminFilterLevel}
+                  onChange={(e) => setAdminFilterLevel(e.target.value as any)}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="all">ทั้งหมด ({discoveredAdmins.length})</option>
+                  <option value="master">Admin Master</option>
+                  <option value="logistic">Admin Logistic</option>
+                  <option value="revoked">ระงับสิทธิ์แล้ว</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead className="bg-slate-50 text-[11px] font-black text-slate-400 uppercase border-b border-slate-100">
+                  <tr>
+                    <th className="px-5 py-3.5">Admin / Email</th>
+                    <th className="px-5 py-3.5">แหล่งข้อมูลที่พบ (Legacy &amp; System)</th>
+                    <th className="px-5 py-3.5">ประวัติ Ticket &amp; Logs</th>
+                    <th className="px-5 py-3.5">ระดับสิทธิ์ (Permission)</th>
+                    <th className="px-5 py-3.5 text-right">จัดการสิทธิ์ / ดูงาน</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {discoveredAdmins
+                    .filter((adm) => {
+                      if (adminFilterLevel === 'master' && (adm.status !== 'active' || adm.adminLevel !== 'master')) return false;
+                      if (adminFilterLevel === 'logistic' && (adm.status !== 'active' || adm.adminLevel !== 'logistic')) return false;
+                      if (adminFilterLevel === 'revoked' && adm.status !== 'revoked') return false;
+                      if (!adminSearchTerm.trim()) return true;
+                      const q = adminSearchTerm.toLowerCase();
+                      return (
+                        adm.name.toLowerCase().includes(q) ||
+                        adm.email.toLowerCase().includes(q) ||
+                        (adm.position || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((adm) => {
+                      const assignedTickets = registrations.filter(
+                        (r) => r.assignedAdminEmail?.toLowerCase() === adm.email.toLowerCase()
+                      );
+                      const isInspecting = selectedAdminInspectEmail === adm.email;
+                      return (
+                        <React.Fragment key={adm.email}>
+                          <tr className={cn('hover:bg-slate-50/70 transition-colors', adm.status === 'revoked' && 'opacity-60 bg-slate-50')}>
+                            <td className="px-5 py-4 align-top">
+                              <div className="flex items-start gap-2.5">
+                                <div
+                                  className={cn(
+                                    'w-9 h-9 rounded-full flex items-center justify-center font-black text-xs uppercase shrink-0',
+                                    adm.isProtectedMaster
+                                      ? 'bg-amber-400 text-amber-950'
+                                      : adm.status === 'revoked'
+                                      ? 'bg-slate-200 text-slate-500'
+                                      : adm.adminLevel === 'master'
+                                      ? 'bg-indigo-600 text-white'
+                                      : 'bg-sky-100 text-sky-800'
+                                  )}
+                                >
+                                  {adm.name[0] || adm.email[0]}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-black text-slate-900 text-sm">{adm.name}</span>
+                                    {adm.isProtectedMaster && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-black">
+                                        Primary Owner
+                                      </span>
+                                    )}
+                                    {adm.email === currentEmailLower && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[9px] font-black">
+                                        คุณ
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-slate-500">{adm.email}</p>
+                                  {adm.position && (
+                                    <p className="text-[10px] font-bold text-indigo-600 mt-0.5">{adm.position}</p>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="px-5 py-4 align-top">
+                              <div className="flex flex-wrap gap-1 max-w-[230px]">
+                                {adm.sources.includes('legacy_super_admin') && (
+                                  <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                    Legacy Super Admin
+                                  </span>
+                                )}
+                                {adm.sources.includes('admin_directory') && (
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                    กำหนดสิทธิ์แล้ว
+                                  </span>
+                                )}
+                                {adm.sources.includes('user_profile') && (
+                                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                                    User Profile
+                                  </span>
+                                )}
+                                {adm.sources.includes('ticket_history') && (
+                                  <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold">
+                                    ประวัติ Ticket เก่า
+                                  </span>
+                                )}
+                                {adm.sources.includes('system_log') && (
+                                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold">
+                                    System Log
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="px-5 py-4 align-top">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-black tabular-nums">
+                                  Open: {adm.openTicketCount}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-black tabular-nums">
+                                  Done: {adm.completedTicketCount}
+                                </span>
+                                {adm.logActionCount > 0 && (
+                                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold tabular-nums">
+                                    Logs: {adm.logActionCount}
+                                  </span>
+                                )}
+                              </div>
+                              {adm.lastSeenMs > 0 && (
+                                <p className="text-[10px] text-slate-400 mt-1">
+                                  อัปเดตล่าสุด: {format(new Date(adm.lastSeenMs), 'dd MMM yyyy HH:mm', { locale: th })}
+                                </p>
+                              )}
+                            </td>
+
+                            <td className="px-5 py-4 align-top">
+                              {adm.isProtectedMaster ? (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 text-amber-950 text-[11px] font-black">
+                                  <Crown className="w-3.5 h-3.5" /> Admin Master (ถาวร)
+                                </span>
+                              ) : adm.status === 'revoked' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-100 text-rose-700 text-[11px] font-black">
+                                  ระงับสิทธิ์ Admin แล้ว
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
+                                  <button
+                                    type="button"
+                                    disabled={isSavingAdmin || isQuotaExceeded}
+                                    onClick={() =>
+                                      handleSaveAdminDirectoryEntry({
+                                        email: adm.email,
+                                        name: adm.name,
+                                        position: adm.position,
+                                        notes: adm.notes,
+                                        uid: adm.uid,
+                                        adminLevel: 'master',
+                                        status: 'active',
+                                      })
+                                    }
+                                    className={cn(
+                                      'px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer',
+                                      adm.adminLevel === 'master'
+                                        ? 'bg-amber-400 text-amber-950 shadow-xs'
+                                        : 'text-slate-500 hover:text-slate-900'
+                                    )}
+                                  >
+                                    Admin Master
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isSavingAdmin || isQuotaExceeded}
+                                    onClick={() =>
+                                      handleSaveAdminDirectoryEntry({
+                                        email: adm.email,
+                                        name: adm.name,
+                                        position: adm.position,
+                                        notes: adm.notes,
+                                        uid: adm.uid,
+                                        adminLevel: 'logistic',
+                                        status: 'active',
+                                      })
+                                    }
+                                    className={cn(
+                                      'px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer',
+                                      adm.adminLevel === 'logistic'
+                                        ? 'bg-sky-600 text-white shadow-xs'
+                                        : 'text-slate-500 hover:text-slate-900'
+                                    )}
+                                  >
+                                    Admin Logistic
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="px-5 py-4 align-top text-right">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedAdminInspectEmail(isInspecting ? null : adm.email)
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>ดู Ticket ({assignedTickets.length})</span>
+                                </button>
+                                {!adm.isProtectedMaster && (
+                                  <>
+                                    {adm.status === 'revoked' ? (
+                                      <button
+                                        type="button"
+                                        disabled={isSavingAdmin || isQuotaExceeded}
+                                        onClick={() =>
+                                          handleSaveAdminDirectoryEntry({
+                                            email: adm.email,
+                                            name: adm.name,
+                                            position: adm.position,
+                                            uid: adm.uid,
+                                            adminLevel: adm.adminLevel,
+                                            status: 'active',
+                                          })
+                                        }
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black cursor-pointer"
+                                      >
+                                        เปิดสิทธิ์อีกครั้ง
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={isSavingAdmin || isQuotaExceeded}
+                                        onClick={() =>
+                                          askConfirmation(
+                                            'ระงับสิทธิ์ Admin',
+                                            `ยืนยันการระงับสิทธิ์ Admin ของ ${adm.name} (${adm.email})? ผู้ใช้จะไม่สามารถเข้าหน้า Admin Dashboard ได้อีก`,
+                                            () =>
+                                              handleSaveAdminDirectoryEntry({
+                                                email: adm.email,
+                                                name: adm.name,
+                                                position: adm.position,
+                                                uid: adm.uid,
+                                                adminLevel: adm.adminLevel,
+                                                status: 'revoked',
+                                              })
+                                          )
+                                        }
+                                        className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-[11px] font-bold cursor-pointer"
+                                      >
+                                        ระงับสิทธิ์
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={isSavingAdmin || isQuotaExceeded}
+                                      onClick={() =>
+                                        askConfirmation(
+                                          'ลบแอดมินออกจากระบบ',
+                                          `ยืนยันการลบ ${adm.name} (${adm.email}) ออกจากระบบแอดมิน? บัญชีนี้จะถูกถอดสิทธิ์ Admin ทั้งหมดและถูกลบออกจากรายชื่อทันที`,
+                                          () => handleDeleteAdmin(adm)
+                                        )
+                                      }
+                                      title="ลบแอดมินออกจากระบบ"
+                                      className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>ลบแอดมิน</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+
+                          {isInspecting && (
+                            <tr className="bg-indigo-50/40">
+                              <td colSpan={5} className="px-5 py-4">
+                                <div className="rounded-xl bg-white border border-indigo-200 p-4 space-y-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-xs font-black text-indigo-900">
+                                      รายการ Ticket ที่มอบหมายให้ {adm.name} ({assignedTickets.length} รายการ)
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setAdminOwnerFilter(adm.email);
+                                        setShowAllDates(true);
+                                        setActiveTab('daily');
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[10px] font-black cursor-pointer"
+                                    >
+                                      เปิดกรองในหน้า Daily
+                                    </button>
+                                  </div>
+                                  {assignedTickets.length === 0 ? (
+                                    <p className="text-xs text-slate-400 italic">
+                                      ยังไม่มี Ticket ที่มอบหมายให้ Admin ท่านนี้ — สามารถเลือก Assign งานให้จากแท็บ Daily ได้
+                                    </p>
+                                  ) : (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                      {assignedTickets.slice(0, 10).map((t) => (
+                                        <div
+                                          key={t.id}
+                                          className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2"
+                                        >
+                                          <div className="min-w-0">
+                                            <p className="font-bold text-slate-900 truncate">
+                                              #{t.id?.substring(0, 8).toUpperCase()} · {t.fullName}
+                                            </p>
+                                            <p className="text-[10px] text-slate-500 truncate">
+                                              {t.pickupPoint} → {t.destination} ({t.status})
+                                            </p>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            onClick={() => setReviewReg(t)}
+                                            className="px-2 py-1 rounded bg-white border border-slate-200 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50 shrink-0 cursor-pointer"
+                                          >
+                                            ตรวจสอบ
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {legacyUnnamedAdmins.length > 0 && (
+            <div className="bg-amber-50/70 p-4 rounded-2xl border border-amber-200 space-y-2">
+              <p className="text-xs font-black text-amber-900">
+                ชื่อผู้รับผิดชอบจาก Ticket เก่าที่ยังไม่ได้ผูกอีเมล ({legacyUnnamedAdmins.length} ชื่อ)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {legacyUnnamedAdmins.map((legacyName) => (
+                  <button
+                    key={legacyName}
+                    type="button"
+                    onClick={() =>
+                      setAdminForm((prev) => ({ ...prev, name: legacyName, adminLevel: 'logistic' }))
+                    }
+                    className="px-3 py-1 rounded-lg bg-white border border-amber-300 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    + ผูกอีเมลให้ "{legacyName}"
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </motion.div>
       ) : (
         <div />
       )}
@@ -4077,6 +6857,32 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
                 </div>
               </div>
             </div>
+
+            {(typeof viewingApp.assessmentScore === 'number' || viewingApp.licenseType) && (
+              <div className="space-y-3">
+                <p className="text-[10px] font-black text-slate-400 uppercase flex items-center gap-2">
+                  <ShieldCheck className="w-3 h-3" /> Defensive Driving &amp; Safety Certification
+                </p>
+                <div className="p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200 space-y-2 text-xs">
+                  {viewingApp.licenseType && (
+                    <p className="text-slate-700">
+                      <strong>ใบขับขี่:</strong> {viewingApp.licenseType}{' '}
+                      {viewingApp.nationalIdOrLicense ? `(${viewingApp.nationalIdOrLicense})` : ''}
+                    </p>
+                  )}
+                  {typeof viewingApp.assessmentScore === 'number' && (
+                    <p className="text-slate-800 font-bold tabular-nums">
+                      คะแนนทดสอบหลักสูตร: {viewingApp.assessmentScore}% ({viewingApp.assessmentCorrectCount}/{viewingApp.assessmentTotalCount})
+                    </p>
+                  )}
+                  <p className="text-slate-700">
+                    เทคนิค Defensive Driving: {viewingApp.defensiveDrivingModulesCompleted?.length || 0}/5 เทคนิค ·{' '}
+                    F.L.O.W.E.R.S: {viewingApp.flowersInspectionMastered ? 'ผ่านการฝึก' : '-'} ·{' '}
+                    กฎ 16 ชม.: {viewingApp.sixteenHourRuleAcknowledged ? 'ยืนยันรับทราบแล้ว' : '-'}
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </Modal>
@@ -4170,6 +6976,363 @@ export default function AdminDashboard({ isQuotaExceeded: isQuotaExceededProp }:
           </ol>
         </div>
       </Modal>
+      {/* Admin Trip History Review Modal */}
+      <AnimatePresence>
+        {reviewReg && (() => {
+          const liveReviewReg = registrations.find((r) => r.id === reviewReg.id) || reviewReg;
+          return (
+          <div className="fixed inset-0 z-[9997] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 16 }}
+              className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] overflow-y-auto"
+            >
+              <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between sticky top-0 z-10">
+                <div className="flex items-center gap-2.5">
+                  <History className="w-5 h-5 text-indigo-400" />
+                  <div>
+                    <h3 className="text-base font-black">
+                      ตรวจสอบประวัติการเดินทาง #{liveReviewReg.id?.substring(0, 8).toUpperCase()}
+                    </h3>
+                    <p className="text-[11px] text-slate-300">
+                      {liveReviewReg.fullName} • {liveReviewReg.phoneNumber}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReviewReg(null)}
+                  className="p-1.5 rounded-xl hover:bg-white/10"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-6 space-y-5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5">
+                    <p className="text-[10px] font-black text-slate-400 uppercase">Route, Capacity & Addresses</p>
+                    <div className="flex flex-wrap gap-1.5 pb-1">
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-black">
+                        ผู้โดยสาร {liveReviewReg.passengerCount ?? 1} คน
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-black">
+                        สัมภาระ {liveReviewReg.baggageCount ?? 0} ใบ
+                      </span>
+                    </div>
+                    <p className="font-bold text-slate-900">จุดรับ: {liveReviewReg.pickupPoint}</p>
+                    {liveReviewReg.pickupAddress && <p className="text-slate-500">{liveReviewReg.pickupAddress}</p>}
+                    <p className="font-bold text-indigo-700 pt-1">ปลายทาง: {liveReviewReg.destination}</p>
+                    {liveReviewReg.destinationAddress && <p className="text-slate-500">{liveReviewReg.destinationAddress}</p>}
+                    {liveReviewReg.additionalDropPoints && liveReviewReg.additionalDropPoints.length > 0 && (
+                      <div className="pt-1 space-y-1">
+                        {liveReviewReg.additionalDropPoints.map((dp, idx) => (
+                          <p key={idx} className="text-[11px] font-bold text-amber-900 bg-amber-50 px-2 py-1 rounded-lg border border-amber-200">
+                            จุดส่งที่ {idx + 2}: {dp.name}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    {liveReviewReg.passengerLocationNotes && (
+                      <p className="text-amber-800 font-medium pt-1">หมายเหตุ: {liveReviewReg.passengerLocationNotes}</p>
+                    )}
+                  </div>
+                  <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5">
+                    <p className="text-[10px] font-black text-slate-400 uppercase">Status & Timeline</p>
+                    <p><span className="font-bold">สถานะ:</span> <span className="uppercase font-black text-indigo-700">{liveReviewReg.status}</span></p>
+                    <p><span className="font-bold">วันเดินทาง:</span> {liveReviewReg.travelDate ? format(new Date(liveReviewReg.travelDate), 'dd MMM yyyy HH:mm', { locale: th }) : '-'}</p>
+                    <p><span className="font-bold">รถ / คนขับ:</span> {liveReviewReg.vehicleAssigned || '-'} / {liveReviewReg.driverName || '-'}</p>
+                    {liveReviewReg.createdAt?.toDate && <p><span className="font-bold">สร้างเมื่อ:</span> {format(liveReviewReg.createdAt.toDate(), 'dd MMM yyyy HH:mm')}</p>}
+                    {liveReviewReg.pickedUpAt?.toDate && <p className="text-blue-700"><span className="font-bold">รับผู้โดยสาร:</span> {format(liveReviewReg.pickedUpAt.toDate(), 'dd MMM yyyy HH:mm')}</p>}
+                    {liveReviewReg.completedAt?.toDate && <p className="text-emerald-700"><span className="font-bold">เสร็จสิ้นทริป:</span> {format(liveReviewReg.completedAt.toDate(), 'dd MMM yyyy HH:mm')}</p>}
+                  </div>
+                </div>
+
+                {/* Ticket Admin Ownership & Completion Attribution */}
+                <div className="p-4 bg-indigo-50/70 rounded-2xl border border-indigo-200 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] font-black text-indigo-700 uppercase">Ticket Admin Ownership & Task Completion</p>
+                      <p className="text-slate-600 text-[11px]">
+                        ระบุชื่อ Admin ผู้รับผิดชอบ Ticket เพื่อติดตามความคืบหน้าและผู้ปิดงานของผู้โดยสารรายนี้
+                      </p>
+                    </div>
+                    {isMasterAdmin && !liveReviewReg.assignedAdminName && currentUser && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          liveReviewReg.id &&
+                          handleAssignTicketAdmin(liveReviewReg.id, {
+                            uid: currentUser.uid,
+                            name: currentAdminDisplayName,
+                            email: currentUser.email,
+                          })
+                        }
+                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-black flex items-center gap-1.5 shrink-0"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" /> รับผิดชอบงานนี้เอง
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                    {isMasterAdmin ? (
+                      <AdminOwnerSelector
+                        admins={adminOptions}
+                        selectedAdminName={liveReviewReg.assignedAdminName}
+                        selectedAdminEmail={liveReviewReg.assignedAdminEmail}
+                        currentAdminEmail={currentUser?.email}
+                        currentAdminName={currentAdminDisplayName}
+                        openWorkload={adminOpenWorkload}
+                        completedWorkload={adminCompletedWorkload}
+                        onAssign={(admin) => liveReviewReg.id && handleAssignTicketAdmin(liveReviewReg.id, admin)}
+                      />
+                    ) : (
+                      <div className="p-2.5 bg-sky-50 rounded-xl border border-sky-200 text-[11px] text-sky-900 font-bold flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                        <span>มอบหมายให้คุณโดย Admin Master (Admin Logistic)</span>
+                      </div>
+                    )}
+                    <div className="p-2.5 bg-white rounded-xl border border-indigo-100 space-y-1 text-[11px]">
+                      <p>
+                        <span className="font-bold text-slate-600">ผู้รับผิดชอบ Ticket:</span>{' '}
+                        <span className="font-black text-indigo-700">{liveReviewReg.assignedAdminName || 'ยังไม่ระบุ'}</span>
+                        {liveReviewReg.assignedAdminEmail ? ` (${liveReviewReg.assignedAdminEmail})` : ''}
+                      </p>
+                      {liveReviewReg.assignedAdminBy && (
+                        <p className="text-slate-500">
+                          มอบหมายโดย {liveReviewReg.assignedAdminBy}
+                          {liveReviewReg.assignedAdminAt?.toDate ? ` เมื่อ ${format(liveReviewReg.assignedAdminAt.toDate(), 'dd MMM yyyy HH:mm')}` : ''}
+                        </p>
+                      )}
+                      {liveReviewReg.status === 'completed' && (
+                        <p className="text-emerald-700 font-bold">
+                          ปิดงานสำเร็จโดย: {liveReviewReg.completedByAdminName || liveReviewReg.assignedAdminName || 'Admin'}
+                          {liveReviewReg.completedAt?.toDate ? ` (${format(liveReviewReg.completedAt.toDate(), 'dd MMM yyyy HH:mm')})` : ''}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 bg-sky-50/70 rounded-2xl border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-[10px] font-black text-sky-700 uppercase">Driver Trip Plan & Approval</p>
+                      <span className={cn("px-2 py-0.5 rounded-full text-[10px] font-black border", getTripPlanStatusMeta(liveReviewReg.planStatus).badgeClass)}>
+                        {getTripPlanStatusMeta(liveReviewReg.planStatus).shortLabel}
+                      </span>
+                    </div>
+                    {liveReviewReg.planRecommendedRoute ? (
+                      <>
+                        <p className="font-bold text-slate-900">เส้นทาง: {liveReviewReg.planRecommendedRoute}</p>
+                        {liveReviewReg.planRecommendedTime && (
+                          <p className="text-slate-700">ช่วงเวลาเหมาะสม: {liveReviewReg.planRecommendedTime}</p>
+                        )}
+                        {liveReviewReg.planRestStops && liveReviewReg.planRestStops.length > 0 && (
+                          <p className="text-amber-800 font-semibold flex items-center gap-1">
+                            <Coffee className="w-3.5 h-3.5" />
+                            จุดแวะพัก: {liveReviewReg.planRestStops.map((s) => s.name).join(' • ')}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-slate-500">ยังไม่มีข้อเสนอแนะเส้นทางจากคนขับ</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = liveReviewReg;
+                      setReviewReg(null);
+                      setTripPlanReg(target);
+                    }}
+                    className="px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shrink-0"
+                  >
+                    <RouteIcon className="w-4 h-4" /> ตรวจสอบความพร้อม & อนุมัติแผน
+                  </button>
+                </div>
+
+                <div className="p-4 bg-indigo-50/60 rounded-2xl border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[10px] font-black text-indigo-500 uppercase">Transportation Cost & Direct Chat</p>
+                    <p className="text-base font-black text-slate-900 mt-0.5">
+                      {liveReviewReg.estimatedCost !== undefined && liveReviewReg.estimatedCost !== null
+                        ? `฿${liveReviewReg.estimatedCost.toLocaleString()}`
+                        : 'ยังไม่ได้เสนอราคา'}
+                      <span className="ml-2 text-xs font-bold text-indigo-700 uppercase">
+                        ({liveReviewReg.costStatus || 'unquoted'})
+                      </span>
+                    </p>
+                    {liveReviewReg.costNotes && <p className="text-slate-600 mt-0.5">{liveReviewReg.costNotes}</p>}
+                    {liveReviewReg.lastChatMessage && (
+                      <p className="text-indigo-700 font-medium mt-1">แชทล่าสุด: "{liveReviewReg.lastChatMessage}"</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = liveReviewReg;
+                      setReviewReg(null);
+                      setChatCostReg(target);
+                    }}
+                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shrink-0"
+                  >
+                    <MessageSquare className="w-4 h-4" /> เปิดแชท & เสนอราคาค่าเดินทาง
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+          );
+        })()}
+      </AnimatePresence>
+
+      {/* Per-User Trip History & Chat Review Modal (from Users Tab) */}
+      <AnimatePresence>
+        {reviewingUserProfile && (
+          <div className="fixed inset-0 z-[9996] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 16 }}
+              className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden"
+            >
+              <div className="px-6 py-4 bg-gradient-to-r from-slate-900 to-indigo-900 text-white flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center font-black text-sm uppercase">
+                    {reviewingUserProfile.name?.[0] || reviewingUserProfile.email[0]}
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black">
+                      ประวัติการเดินทางของ {reviewingUserProfile.name || reviewingUserProfile.email}
+                    </h3>
+                    <p className="text-xs text-indigo-200">
+                      {reviewingUserProfile.email} {reviewingUserProfile.position ? `• ${reviewingUserProfile.position}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReviewingUserProfile(null)}
+                  className="p-1.5 rounded-xl hover:bg-white/10"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-6 overflow-y-auto space-y-3 flex-1">
+                {(() => {
+                  const userRegs = registrations
+                    .filter(r => r.uid === reviewingUserProfile.uid)
+                    .sort((a, b) => new Date(b.travelDate).getTime() - new Date(a.travelDate).getTime());
+
+                  if (userRegs.length === 0) {
+                    return (
+                      <div className="p-12 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-slate-400 text-sm">
+                        ผู้ใช้งานรายนี้ยังไม่มีประวัติการจองการเดินทาง
+                      </div>
+                    );
+                  }
+
+                  return userRegs.map(reg => (
+                    <div
+                      key={reg.id}
+                      className="p-4 bg-slate-50 hover:bg-indigo-50/40 rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-mono bg-white px-2 py-0.5 rounded border border-slate-200 font-bold text-slate-600">
+                            #{reg.id?.substring(0, 8).toUpperCase()}
+                          </span>
+                          <span className="text-sm font-black text-slate-900">
+                            {new Date(reg.travelDate).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-indigo-100 text-indigo-700">
+                            {reg.status}
+                          </span>
+                          {reg.estimatedCost !== undefined && reg.estimatedCost !== null && (
+                            <span className={cn(
+                              "px-2 py-0.5 rounded-full text-[10px] font-black",
+                              reg.costStatus === 'confirmed'
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-amber-100 text-amber-800"
+                            )}>
+                              ฿{reg.estimatedCost.toLocaleString()} ({reg.costStatus || 'quoted'})
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-bold text-slate-700 truncate">
+                          {reg.pickupPoint} → <span className="text-indigo-700">{reg.destination}</span>
+                        </p>
+                        {reg.lastChatMessage && (
+                          <p className="text-[11px] text-slate-500 truncate">
+                            แชทล่าสุด: "{reg.lastChatMessage}"
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setReviewReg(reg)}
+                          className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1"
+                        >
+                          <Eye className="w-3.5 h-3.5" /> ตรวจสอบ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setChatCostReg(reg)}
+                          className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-1 shadow-sm"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" /> แชท & ค่าเดินทาง
+                        </button>
+                      </div>
+                    </div>
+                  ));
+                })()}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Admin Direct Chat & Transportation Cost Quoting Modal */}
+      <TripChatCostModal
+        isOpen={Boolean(chatCostReg)}
+        onClose={() => setChatCostReg(null)}
+        registration={chatCostReg}
+        mode="admin"
+      />
+
+      {/* Admin Expanded Booking Calendar Modal (View booked days, chat, schedule & quote) */}
+      <BookingCalendarModal
+        isOpen={showBookingCalendar}
+        onClose={() => setShowBookingCalendar(false)}
+        selectedDate={selectedDate}
+        onSelectDate={(dateStr) => {
+          setSelectedDate(dateStr);
+          setShowAllDates(false);
+        }}
+        onOpenChatCost={(reg) => setChatCostReg(reg)}
+        onOpenReview={(reg) => setReviewReg(reg)}
+        onOpenTripPlan={(reg) => setTripPlanReg(reg)}
+        userProfileByUid={userProfileByUid}
+        adminLevel={adminLevel}
+        adminEmail={currentEmailLower}
+      />
+
+      {/* Admin Trip Plan Review & Send to Customer Modal */}
+      <TripPlanModal
+        isOpen={Boolean(tripPlanReg)}
+        onClose={() => setTripPlanReg(null)}
+        registration={
+          tripPlanReg
+            ? registrations.find((r) => r.id === tripPlanReg.id) || tripPlanReg
+            : null
+        }
+        mode="admin"
+        actorName={currentUser?.displayName || currentUser?.email || 'Admin'}
+        pickupPoints={pickupPoints}
+        destinations={destinations}
+      />
     </div>
   );
 }

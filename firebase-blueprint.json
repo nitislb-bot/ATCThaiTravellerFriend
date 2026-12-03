@@ -24,9 +24,134 @@
         "delayMessage": { "type": "string" },
         "pickedUpAt": { "type": "string", "format": "date-time" },
         "completedAt": { "type": "string", "format": "date-time" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "bookingType": { "type": "string", "enum": ["scheduled", "on_demand"] },
+        "isCallDriver": { "type": "boolean" },
+        "driverResponseStatus": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
+        "rejectionReason": { "type": "string" },
+        "rejectedAt": { "type": "string", "format": "date-time" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "etaMinutes": { "type": "number" },
+        "etaString": { "type": "string" },
+        "passengerLocationNotes": { "type": "string" },
+        "tripScope": { "type": "string", "enum": ["in_city", "outside_city"] },
+        "pickupAddress": { "type": "string" },
+        "pickupPlaceId": { "type": "string" },
+        "destinationAddress": { "type": "string" },
+        "destinationPlaceId": { "type": "string" },
+        "destinationLocation": {
+          "type": "object",
+          "properties": {
+            "latitude": { "type": "number" },
+            "longitude": { "type": "number" }
+          }
+        },
+        "additionalDropPoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "address": { "type": "string" },
+              "placeId": { "type": "string" },
+              "lat": { "type": "number" },
+              "lng": { "type": "number" }
+            }
+          }
+        },
+        "passengerCount": { "type": "number" },
+        "baggageCount": { "type": "number" },
+        "estimatedCost": { "type": "number" },
+        "costNotes": { "type": "string" },
+        "costStatus": { "type": "string", "enum": ["unquoted", "quoted", "negotiating", "confirmed"] },
+        "costQuotedBy": { "type": "string" },
+        "costQuotedAt": { "type": "string", "format": "date-time" },
+        "costConfirmedByUser": { "type": "boolean" },
+        "costConfirmedAt": { "type": "string", "format": "date-time" },
+        "lastChatMessage": { "type": "string" },
+        "lastChatAt": { "type": "string", "format": "date-time" },
+        "priority": { "type": "number" },
+        "priorityLevel": { "type": "string", "enum": ["high", "medium", "low"] },
+        "priorityRemark": { "type": "string" },
+        "planStatus": {
+          "type": "string",
+          "enum": ["none", "driver_recommended", "pending_customer_approval", "customer_approved", "customer_revision_requested", "admin_approved", "admin_revision_requested"]
+        },
+        "planRecommendedRoute": { "type": "string" },
+        "planRecommendedTime": { "type": "string" },
+        "planRestStops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "address": { "type": "string" },
+              "placeId": { "type": "string" },
+              "lat": { "type": "number" },
+              "lng": { "type": "number" },
+              "distanceKm": { "type": "number" },
+              "travelMinutes": { "type": "number" },
+              "durationMinutes": { "type": "number" },
+              "note": { "type": "string" }
+            }
+          }
+        },
+        "planScheduleDays": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "dayNumber": { "type": "number" },
+              "date": { "type": "string", "format": "date" },
+              "title": { "type": "string" },
+              "standbyLeadMinutes": { "type": "number" },
+              "items": { "type": "array" }
+            }
+          }
+        },
+        "planDriverNotes": { "type": "string" },
+        "planEstimatedDistanceText": { "type": "string" },
+        "planEstimatedDurationText": { "type": "string" },
+        "planSubmittedBy": { "type": "string" },
+        "planSubmittedAt": { "type": "string", "format": "date-time" },
+        "planAdminNotes": { "type": "string" },
+        "planSentToCustomerBy": { "type": "string" },
+        "planSentToCustomerAt": { "type": "string", "format": "date-time" },
+        "planCustomerNote": { "type": "string" },
+        "planCustomerActionAt": { "type": "string", "format": "date-time" },
+        "planDriverAcknowledged": { "type": "boolean" },
+        "planDriverAcknowledgedAt": { "type": "string", "format": "date-time" },
+        "planDriverAcknowledgedBy": { "type": "string" },
+        "assignedAdminUid": { "type": "string" },
+        "assignedAdminName": { "type": "string" },
+        "assignedAdminEmail": { "type": "string" },
+        "assignedAdminAt": { "type": "string", "format": "date-time" },
+        "assignedAdminBy": { "type": "string" },
+        "completedByAdminName": { "type": "string" },
+        "completedByAdminEmail": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["fullName", "phoneNumber", "destination", "travelDate", "status"]
+    },
+    "TripMessage": {
+      "title": "Trip Direct Chat Message",
+      "description": "Direct chat message and cost negotiation record between passenger and admin",
+      "type": "object",
+      "properties": {
+        "registrationId": { "type": "string" },
+        "registrationUid": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderEmail": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["user", "admin"] },
+        "text": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["text", "cost_quote", "cost_confirm", "edit_notice", "plan_proposal", "plan_approval"] },
+        "quotedCost": { "type": "number" },
+        "attachmentDataUrl": { "type": "string", "maxLength": 350000 },
+        "attachmentName": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["registrationId", "registrationUid", "senderUid", "senderName", "senderRole", "text", "messageType", "createdAt"]
     },
     "UserProfile": {
       "title": "User Profile",
@@ -37,13 +162,37 @@
         "email": { "type": "string" },
         "name": { "type": "string" },
         "role": { "type": "string", "enum": ["admin", "user", "driver"] },
+        "adminLevel": { "type": "string", "enum": ["master", "logistic"] },
         "driverId": { "type": "string" },
         "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "priority": { "type": "number" },
+        "priorityLevel": { "type": "string", "enum": ["high", "medium", "low"] },
+        "priorityRemark": { "type": "string" },
         "position": { "type": "string" },
+        "allowCustomBooking": { "type": "boolean" },
         "lastActive": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "role"]
+    },
+    "AdminDirectoryEntry": {
+      "title": "Admin Permission Directory Entry",
+      "description": "Role-based access control directory distinguishing Admin Master and Admin Logistic",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 160 },
+        "adminLevel": { "type": "string", "enum": ["master", "logistic"] },
+        "status": { "type": "string", "enum": ["active", "revoked", "removed"] },
+        "position": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "source": { "type": "string", "enum": ["legacy_super_admin", "user_profile", "ticket_history", "manual"] },
+        "addedBy": { "type": "string", "maxLength": 160 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "adminLevel", "status"]
     },
     "SystemLog": {
       "title": "System Audit Log",
@@ -60,20 +209,67 @@
       },
       "required": ["uid", "userEmail", "action", "timestamp"]
     },
-    "DriverApplication": {
-      "title": "Driver Application",
-      "description": "Application for driver and vehicle registration",
+    "PassengerProfile": {
+      "title": "International Passenger Travel Profile",
+      "description": "Airline-style personal and passport/ID registration profile for ATC Transportation passengers",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
         "email": { "type": "string" },
-        "driverName": { "type": "string" },
-        "phoneNumber": { "type": "string" },
-        "experience": { "type": "string" },
-        "vehiclePlate": { "type": "string" },
-        "vehicleType": { "type": "string" },
+        "title": { "type": "string", "enum": ["Mr.", "Mrs.", "Ms.", "Dr."] },
+        "firstNameEn": { "type": "string", "maxLength": 100 },
+        "middleNameEn": { "type": "string", "maxLength": 100 },
+        "lastNameEn": { "type": "string", "maxLength": 100 },
+        "thaiFullName": { "type": "string", "maxLength": 120 },
+        "dateOfBirth": { "type": "string", "format": "date" },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Prefer not to say"] },
+        "nationality": { "type": "string", "maxLength": 80 },
+        "documentType": { "type": "string", "enum": ["Passport", "National ID"] },
+        "documentNumber": { "type": "string", "maxLength": 40 },
+        "issuingCountry": { "type": "string", "maxLength": 80 },
+        "documentExpiryDate": { "type": "string", "format": "date" },
+        "phoneNumber": { "type": "string", "maxLength": 20 },
+        "alternateContact": { "type": "string", "maxLength": 100 },
+        "emergencyContactName": { "type": "string", "maxLength": 120 },
+        "emergencyContactRelation": { "type": "string", "maxLength": 60 },
+        "emergencyContactPhone": { "type": "string", "maxLength": 20 },
+        "preferredVehicleClass": { "type": "string", "enum": ["Executive Sedan", "VIP Cabin Van", "Multi-Drop Charter"] },
+        "frequentAirport": { "type": "string", "maxLength": 80 },
+        "organizationName": { "type": "string", "maxLength": 120 },
+        "specialAssistance": { "type": "array" },
+        "travelNotes": { "type": "string", "maxLength": 400 },
+        "memberCode": { "type": "string", "maxLength": 40 },
+        "consentAccepted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "title", "firstNameEn", "lastNameEn", "thaiFullName", "dateOfBirth", "nationality", "documentType", "documentNumber", "documentExpiryDate", "phoneNumber", "emergencyContactName", "emergencyContactPhone", "consentAccepted"]
+    },
+    "DriverApplication": {
+      "title": "Driver Application",
+      "description": "Application for driver training, Defensive Driving, F.L.O.W.E.R.S, 16-Hour Rule assessment and vehicle registration",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "driverName": { "type": "string", "maxLength": 120 },
+        "phoneNumber": { "type": "string", "maxLength": 20 },
+        "experience": { "type": "string", "maxLength": 1000 },
+        "vehiclePlate": { "type": "string", "maxLength": 30 },
+        "vehicleType": { "type": "string", "maxLength": 60 },
         "vehicleCapacity": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "nationalIdOrLicense": { "type": "string", "maxLength": 40 },
+        "licenseType": { "type": "string", "maxLength": 100 },
+        "yearsOfExperience": { "type": "number" },
+        "defensiveDrivingModulesCompleted": { "type": "array" },
+        "flowersInspectionMastered": { "type": "boolean" },
+        "sixteenHourRuleAcknowledged": { "type": "boolean" },
+        "assessmentScore": { "type": "number" },
+        "assessmentCorrectCount": { "type": "number" },
+        "assessmentTotalCount": { "type": "number" },
+        "assessmentPassed": { "type": "boolean" },
+        "trainingCompletedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "driverName", "phoneNumber", "vehiclePlate", "status"]
@@ -136,12 +332,53 @@
         "lng": { "type": "number" }
       },
       "required": ["name", "lat", "lng"]
+    },
+    "ShowcasePhoto": {
+      "title": "Showcase Album Photo",
+      "description": "User-uploaded self-taken photo for vehicle fleet or tourist destination showcase albums",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uploaderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "albumCategory": { "type": "string", "enum": ["fleet", "destination", "activity"] },
+        "albumKey": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "spotId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "spotName": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "imageDataUrl": { "type": "string", "minLength": 30, "maxLength": 450000, "pattern": "^data:image/(jpeg|jpg|png|webp);base64,.*" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "uploaderName", "albumCategory", "albumKey", "title", "imageDataUrl", "createdAt"]
+    },
+    "DriverAvailability": {
+      "title": "Driver Daily Availability",
+      "description": "Per-date driver availability status indicating readiness for ATC assignments or external busy schedule",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "driverUid": { "type": "string", "maxLength": 128 },
+        "driverEmail": { "type": "string", "maxLength": 160 },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "date": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["available", "busy"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "updatedByRole": { "type": "string", "enum": ["driver", "admin"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "driverName", "date", "status", "updatedBy", "updatedByRole", "updatedAt"]
     }
   },
   "firestore": {
     "/registrations/{registrationId}": {
       "schema": "Registration",
       "description": "Collection of employee registrations"
+    },
+    "/passengerProfiles/{uid}": {
+      "schema": "PassengerProfile",
+      "description": "Private international passenger onboarding profiles"
     },
     "/pickupPoints/{pointId}": {
       "schema": "PickupPoint",
@@ -150,6 +387,10 @@
     "/drivers/{driverId}": {
       "schema": "Driver",
       "description": "Collection of registered drivers"
+    },
+    "/driverAvailability/{slotId}": {
+      "schema": "DriverAvailability",
+      "description": "Daily availability status per driver for ATC dispatch scheduling"
     },
     "/vehicles/{vehicleId}": {
       "schema": "Vehicle",
@@ -169,11 +410,23 @@
     },
     "/driverApplications/{appId}": {
       "schema": "DriverApplication",
-      "description": "Driver and vehicle registration applications"
+      "description": "Driver training, assessment and vehicle registration applications"
+    },
+    "/registrations/{registrationId}/messages/{messageId}": {
+      "schema": "TripMessage",
+      "description": "Direct chat messages and cost confirmations for a registration"
     },
     "/systemLogs/{logId}": {
       "schema": "SystemLog",
       "description": "System-wide activity and audit logs"
+    },
+    "/showcasePhotos/{photoId}": {
+      "schema": "ShowcasePhoto",
+      "description": "User-uploaded photos for vehicle fleet and tourist destination showcase albums"
+    },
+    "/adminDirectory/{email}": {
+      "schema": "AdminDirectoryEntry",
+      "description": "Admin role directory and permissions (Admin Master vs Admin Logistic)"
     }
   }
 }

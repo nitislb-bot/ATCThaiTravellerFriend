@@ -8,11 +8,23 @@ import Documentation from './components/Documentation';
 import NotificationManager from './components/NotificationManager';
 import { ClipboardList, ShieldCheck, BookOpen, LogIn, Loader2, MapPin, Navigation, User as UserIcon, ArrowRight, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { cn, logAction } from './lib/utils';
+import { cn, clearWriteQuotaFlag, isQuotaError, isWriteQuotaExceeded, logAction, markWriteQuotaExceeded } from './lib/utils';
 import Modal from './components/Modal';
-import { UserProfile } from './types';
-import { doc, getDoc, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
+import { UserProfile, Registration, AdminDirectoryEntry, AdminLevel } from './types';
+import { doc, getDoc, getDocFromServer, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
 import { db } from './firebase';
+import { APIProvider } from '@vis.gl/react-google-maps';
+import { PRIMARY_MASTER_ADMIN, SUPER_ADMINS } from './constants';
+import CompanyPremiumShowcase from './components/CompanyPremiumShowcase';
+import ThailandSafetyShowcase, {
+  THAILAND_HIGHLIGHT_SCENES,
+  SelectedTravelDestination,
+} from './components/ThailandSafetyShowcase';
+import RegistrationPortal from './components/RegistrationPortal';
+import AdminAlertBell from './components/AdminAlertBell';
+import GoogleTranslateSwitcher from './components/GoogleTranslateSwitcher';
+import { setCachedFormsAccessToken } from './lib/googleFormsService';
+import heroPremiumFleetPhoto from './assets/images/hero_premium_fleet_1795652644971.jpg';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -35,14 +47,27 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
     return { hasError: true, error };
   }
 
+  componentDidCatch(error: any, errorInfo: any) {
+    console.error('React ErrorBoundary caught:', error, errorInfo);
+  }
+
   handleError(event: ErrorEvent) {
-    event.preventDefault();
-    this.setState({ hasError: true, error: event.error || new Error(event.message) });
+    if (isQuotaError(event.error || event.message)) {
+      event.preventDefault();
+      markWriteQuotaExceeded(event.error || event.message);
+      return;
+    }
+    // Never replace the whole UI on non-React window errors (e.g., ResizeObserver, third-party scripts, WebView quirks)
+    console.warn('Non-fatal window error:', event.message || event.error);
   }
 
   handlePromiseRejection(event: PromiseRejectionEvent) {
-    event.preventDefault();
-    this.setState({ hasError: true, error: event.reason });
+    if (isQuotaError(event.reason)) {
+      event.preventDefault();
+      markWriteQuotaExceeded(event.reason);
+      return;
+    }
+    console.warn('Unhandled promise rejection:', event.reason);
   }
 
   componentDidMount() {
@@ -86,12 +111,29 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
               <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto text-red-600">
                 <AlertCircle className="w-8 h-8" />
               </div>
-              <h2 className="text-xl font-bold text-slate-900">Quota Exceeded</h2>
-              <p className="text-slate-500 text-sm">
-                การใช้งานฐานข้อมูลเกินขีดจำกัดที่กำหนดไว้สำหรับวันนี้ (Quota Exceeded) กรุณากลับมาใช้งานใหม่อีกครั้งในวันพรุ่งนี้
+              <h2 className="text-xl font-bold text-slate-900">Quota Exceeded / โควต้าการเขียนเต็ม</h2>
+              <p className="text-slate-600 text-sm">
+                การใช้งานฐานข้อมูลเกินขีดจำกัดฟรีรายวันแล้ว (Free daily write quota exceeded) ระบบจะรีเซ็ตโควต้าใหม่ในวันพรุ่งนี้ (เวลา 14:00 น. ตามเวลาไทย / Midnight PT)
               </p>
               <p className="text-slate-400 text-xs">
-                Daily read/write quotas have been reached. Limits are reset at midnight Pacific Time.
+                See Firestore Spark plan limits under Enterprise edition at{' '}
+                <a
+                  href="https://firebase.google.com/pricing#cloud-firestore"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline text-indigo-600 hover:text-indigo-700"
+                >
+                  firebase.google.com/pricing
+                </a>{' '}
+                or check your{' '}
+                <a
+                  href="https://console.firebase.google.com/project/gen-lang-client-0138033294/firestore/databases/ai-studio-ba6faefc-accb-4a5d-9fd6-ffd5c80983a0/data?openUpgradeDialog=true"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline text-indigo-600 hover:text-indigo-700"
+                >
+                  Firebase Console
+                </a>.
               </p>
               <button 
                 onClick={() => window.location.reload()}
@@ -112,12 +154,20 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
             </div>
             <h2 className="text-xl font-bold text-slate-900">เกิดข้อผิดพลาด</h2>
             <p className="text-slate-500 text-sm">{errorMessage}</p>
-            <button 
-              onClick={() => window.location.reload()}
-              className="w-full py-3 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all"
-            >
-              โหลดหน้าใหม่
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2 pt-2">
+              <button 
+                onClick={() => this.setState({ hasError: false, error: null })}
+                className="flex-1 py-3 bg-slate-100 text-slate-700 rounded-xl font-bold hover:bg-slate-200 transition-all"
+              >
+                ลองใหม่
+              </button>
+              <button 
+                onClick={() => window.location.reload()}
+                className="flex-1 py-3 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all"
+              >
+                โหลดหน้าใหม่
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -127,15 +177,6 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 }
 
 type Tab = 'register' | 'admin' | 'driver' | 'docs';
-
-// Constants for access control
-const SUPER_ADMINS = [
-  "nitislb@gmail.com", 
-  "sirimonsuwanno@gmail.com", 
-  "natnicha.b43@gmail.com",
-  "natnichab43@gmail.com", // Variation without dot
-  "muay280243@gmail.com"
-];
 
 const AUTO_DRIVER_EMAILS = [
   "woraphat528@gmail.com", 
@@ -148,12 +189,37 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
-  const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState(() => isWriteQuotaExceeded());
+  const [isGmpQuotaExceeded, setIsGmpQuotaExceeded] = useState(false);
+  const [selectedSceneId, setSelectedSceneId] = useState<string>('north');
+  const [selectedTravelDestination, setSelectedTravelDestination] = useState<SelectedTravelDestination | null>(null);
+  const [passengerPage, setPassengerPage] = useState<'home' | 'tourism' | 'passenger-register' | 'driver-training' | 'booking'>('home');
+  const [returnPage, setReturnPage] = useState<'home' | 'tourism'>('home');
+  const [pendingAdminAlertAction, setPendingAdminAlertAction] = useState<{
+    registration?: Registration;
+    action: 'chat' | 'review' | 'drivers';
+  } | null>(null);
+  const bookingFormRef = React.useRef<HTMLDivElement | null>(null);
+  const createdProfileUidsRef = React.useRef<Set<string>>(new Set());
+  const activeBackgroundScene =
+    THAILAND_HIGHLIGHT_SCENES.find((s) => s.id === selectedSceneId) ||
+    THAILAND_HIGHLIGHT_SCENES[0];
+  const backgroundImageSrc =
+    passengerPage === 'tourism' ? activeBackgroundScene.image : heroPremiumFleetPhoto;
+  const backgroundImageAlt =
+    passengerPage === 'tourism'
+      ? activeBackgroundScene.title
+      : 'ATC Transportation Premium Executive Fleet';
 
   useEffect(() => {
     const handleQuota = () => setIsQuotaExceeded(true);
+    const handleGmpQuota = () => setIsGmpQuotaExceeded(true);
     window.addEventListener('firestore-quota-exceeded', handleQuota);
-    return () => window.removeEventListener('firestore-quota-exceeded', handleQuota);
+    window.addEventListener('gmp-quota-exceeded', handleGmpQuota);
+    return () => {
+      window.removeEventListener('firestore-quota-exceeded', handleQuota);
+      window.removeEventListener('gmp-quota-exceeded', handleGmpQuota);
+    };
   }, []);
 
   const [modal, setModal] = useState<{
@@ -169,11 +235,46 @@ export default function App() {
   });
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const tab = params.get('tab');
-    if (tab && ['register', 'admin', 'driver', 'docs'].includes(tab)) {
-      setActiveTab(tab as Tab);
-    }
+    const handleUrlChange = () => {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      const page = params.get('page');
+      const track = params.get('track');
+      if (tab && ['register', 'admin', 'driver', 'docs'].includes(tab)) {
+        setActiveTab(tab as Tab);
+      }
+      if (page === 'home' || page === 'tourism' || page === 'booking') {
+        setPassengerPage(page);
+      } else if (page === 'passenger-register') {
+        setPassengerPage('passenger-register');
+      } else if (page === 'driver-training') {
+        setPassengerPage('driver-training');
+      } else if (page === 'portal') {
+        setPassengerPage(track === 'driver' ? 'driver-training' : 'passenger-register');
+      } else if (track === 'passenger') {
+        setPassengerPage('passenger-register');
+      } else if (track === 'driver') {
+        setPassengerPage('driver-training');
+      }
+    };
+    const handleSwitchTab = (e: any) => {
+      if (e.detail && ['register', 'admin', 'driver', 'docs'].includes(e.detail)) {
+        setActiveTab(e.detail as Tab);
+      }
+    };
+    const handleOpenMyTickets = () => {
+      setActiveTab('register');
+      setPassengerPage('booking');
+    };
+    handleUrlChange();
+    window.addEventListener('popstate', handleUrlChange);
+    window.addEventListener('switch-tab', handleSwitchTab);
+    window.addEventListener('open-my-tickets', handleOpenMyTickets);
+    return () => {
+      window.removeEventListener('popstate', handleUrlChange);
+      window.removeEventListener('switch-tab', handleSwitchTab);
+      window.removeEventListener('open-my-tickets', handleOpenMyTickets);
+    };
   }, []);
 
   const showAlert = (title: string, message: string, type: 'danger' | 'info' | 'success' | 'warning' = 'info') => {
@@ -183,6 +284,7 @@ export default function App() {
   useEffect(() => {
     let unsubscribeProfile: (() => void) | null = null;
     let unsubscribeInvite: (() => void) | null = null;
+    let unsubscribeAdminDir: (() => void) | null = null;
 
     const unsubscribeAuth = onIdTokenChanged(auth, async (currentUser) => {
       setUser(currentUser);
@@ -195,142 +297,216 @@ export default function App() {
         unsubscribeInvite();
         unsubscribeInvite = null;
       }
+      if (unsubscribeAdminDir) {
+        unsubscribeAdminDir();
+        unsubscribeAdminDir = null;
+      }
 
       if (currentUser) {
-        console.log("Auth State Changed: Logged In", {
-          email: currentUser.email,
-          uid: currentUser.uid,
-          emailVerified: currentUser.emailVerified
-        });
         setIsAuthLoading(true);
         const userEmail = currentUser.email?.toLowerCase().trim() || '';
+        const isPrimaryMaster = userEmail === PRIMARY_MASTER_ADMIN;
         const isSuper = SUPER_ADMINS.includes(userEmail);
-        console.log("Access Check (SUPER_ADMINS):", { userEmail, isSuper });
         const isAutoDriver = AUTO_DRIVER_EMAILS.includes(userEmail);
 
         // Fail-safe timeout for auth loading
         const authTimeout = setTimeout(() => {
-          if (isAuthLoading) {
-            console.warn("Auth profile loading timed out. Entering degraded mode.");
-            setIsAuthLoading(false);
-            // If we have no profile yet, but we are a super admin or auto driver by email, 
-            // construct a temporary profile for better UX while Firestore retries
-            if (!userProfile) {
-              setUserProfile({
-                uid: currentUser.uid,
-                email: userEmail,
-                name: currentUser.displayName || userEmail.split('@')[0] || 'User',
-                role: isSuper ? 'admin' : (isAutoDriver ? 'driver' : 'user'),
-                approvalStatus: (isSuper || isAutoDriver) ? 'approved' : 'pending'
-              } as any);
-            }
-          }
+          console.warn("Auth profile loading timed out. Entering degraded mode.");
+          setIsAuthLoading(false);
+          setUserProfile((prev) => prev || ({
+            uid: currentUser.uid,
+            email: userEmail,
+            name: currentUser.displayName || userEmail.split('@')[0] || 'User',
+            role: (isPrimaryMaster || isSuper) ? 'admin' : (isAutoDriver ? 'driver' : 'user'),
+            adminLevel: (isPrimaryMaster || isSuper) ? 'master' : undefined,
+            approvalStatus: (isPrimaryMaster || isSuper || isAutoDriver) ? 'approved' : 'pending'
+          } as any));
         }, 8000);
 
         const profileRef = doc(db, 'userProfiles', currentUser.uid);
-        const inviteRef = doc(db, 'invitedDrivers', userEmail);
 
-        unsubscribeInvite = onSnapshot(inviteRef, (inviteDoc) => {
-          const isInvited = inviteDoc.exists();
-          const inviteData = isInvited ? inviteDoc.data() : null;
+        let currentInviteState: { isInvited: boolean; inviteData: any | null } = {
+          isInvited: false,
+          inviteData: null,
+        };
+        let currentDirEntry: AdminDirectoryEntry | null = null;
 
+        const attachProfileListener = () => {
           if (unsubscribeProfile) unsubscribeProfile();
-          
-          unsubscribeProfile = onSnapshot(profileRef, async (profileDoc) => {
+
+          const { isInvited, inviteData } = currentInviteState;
+          const dirEntry = currentDirEntry;
+
+          unsubscribeProfile = onSnapshot(profileRef, (profileDoc) => {
             clearTimeout(authTimeout);
             try {
               if (profileDoc.metadata.hasPendingWrites) return;
+
+              const resolveEffectiveAdmin = (profileData?: UserProfile | null): {
+                role: UserProfile['role'];
+                adminLevel?: AdminLevel;
+                position?: string;
+              } => {
+                if (isPrimaryMaster) {
+                  return {
+                    role: 'admin',
+                    adminLevel: 'master',
+                    position: dirEntry?.position || profileData?.position,
+                  };
+                }
+                if (dirEntry) {
+                  if (dirEntry.status === 'active') {
+                    return {
+                      role: 'admin',
+                      adminLevel: dirEntry.adminLevel || 'logistic',
+                      position: dirEntry.position || profileData?.position,
+                    };
+                  }
+                  // Explicitly revoked in adminDirectory
+                  const fallbackRole: UserProfile['role'] =
+                    (isInvited || isAutoDriver)
+                      ? 'driver'
+                      : profileData?.role === 'driver'
+                      ? 'driver'
+                      : 'user';
+                  return { role: fallbackRole, adminLevel: undefined, position: profileData?.position };
+                }
+                if (profileData) {
+                  if (profileData.role === 'admin') {
+                    return {
+                      role: 'admin',
+                      adminLevel: profileData.adminLevel || 'master',
+                      position: profileData.position,
+                    };
+                  }
+                  if (profileData.role === 'driver' || isInvited || isAutoDriver) {
+                    return { role: 'driver', position: profileData.position };
+                  }
+                  return { role: 'user', position: profileData.position };
+                }
+                // Brand-new profile (no profile doc and no adminDirectory entry yet)
+                if (isSuper) {
+                  return { role: 'admin', adminLevel: 'master' };
+                }
+                if (isInvited || isAutoDriver) {
+                  return { role: 'driver' };
+                }
+                return { role: 'user' };
+              };
+
               if (profileDoc.exists()) {
                 const data = profileDoc.data() as UserProfile;
-                let needsUpdate = false;
-                const updatedFields: Partial<UserProfile> = {};
+                const resolved = resolveEffectiveAdmin(data);
+                const effectiveProfile: UserProfile = {
+                  ...data,
+                  role: resolved.role,
+                  adminLevel: resolved.adminLevel,
+                  position: resolved.position ?? data.position,
+                };
 
-                if (isSuper && (data.role !== 'admin' || data.driverId !== currentUser.uid)) {
-                  updatedFields.role = 'admin';
-                  updatedFields.approvalStatus = 'approved';
-                  updatedFields.driverId = currentUser.uid;
-                  if (!data.approvedAt) updatedFields.approvedAt = serverTimestamp();
-                  needsUpdate = true;
-                } else if ((isInvited || isAutoDriver) && (data.role !== 'driver' || data.driverId !== currentUser.uid)) {
-                  updatedFields.role = 'driver';
-                  updatedFields.approvalStatus = 'approved';
-                  updatedFields.driverId = currentUser.uid;
-                  updatedFields.name = inviteData?.name || data.name || currentUser.displayName || userEmail.split('@')[0];
-                  updatedFields.phoneNumber = inviteData?.phone || data.phoneNumber;
-                  updatedFields.isInvited = true;
-                  if (!data.approvedAt) updatedFields.approvedAt = inviteData?.invitedAt || serverTimestamp();
-                  needsUpdate = true;
+                if (resolved.role === 'admin') {
+                  effectiveProfile.approvalStatus = 'approved';
+                  effectiveProfile.driverId = currentUser.uid;
+                } else if (resolved.role === 'driver' && (isInvited || isAutoDriver)) {
+                  effectiveProfile.approvalStatus = 'approved';
+                  effectiveProfile.driverId = currentUser.uid;
+                  effectiveProfile.name = inviteData?.name || data.name || currentUser.displayName || userEmail.split('@')[0];
+                  effectiveProfile.phoneNumber = inviteData?.phone || data.phoneNumber;
+                  effectiveProfile.isInvited = true;
                 }
 
-                if (needsUpdate) {
-                  try {
-                    await setDoc(profileRef, { ...updatedFields, lastActive: serverTimestamp() }, { merge: true });
-                  } catch (e: any) {
-                    // Suppress noisy UI alerts for background profile sync failures
-                    if (e?.message?.includes('Quota exceeded') || String(e).includes('resource-exhausted')) {
-                      setIsQuotaExceeded(true);
-                    }
-                    console.warn("Could not sync profile update (Quota?):", e);
-                  }
-                }
-                
-                // Use server-side values primarily for initial state
-                setUserProfile(data);
+                setUserProfile(effectiveProfile);
                 setIsAuthLoading(false);
               } else {
+                const resolved = resolveEffectiveAdmin(null);
                 const newProfile: any = {
                   uid: currentUser.uid,
                   email: userEmail,
                   name: (isInvited ? inviteData?.name : (currentUser.displayName || userEmail.split('@')[0])) || 'User',
-                  role: isSuper ? 'admin' : ((isInvited || isAutoDriver) ? 'driver' : 'user'),
-                  lastActive: serverTimestamp()
+                  role: resolved.role,
                 };
-                if (isSuper || isInvited || isAutoDriver) {
+                if (resolved.adminLevel) newProfile.adminLevel = resolved.adminLevel;
+                if (resolved.position) newProfile.position = resolved.position;
+                if (resolved.role === 'admin' || isInvited || isAutoDriver) {
                   newProfile.approvalStatus = 'approved';
                   newProfile.driverId = currentUser.uid;
-                  newProfile.approvedAt = serverTimestamp();
                 }
                 if (isInvited || isAutoDriver) newProfile.isInvited = true;
                 if (isInvited && inviteData?.phone) newProfile.phoneNumber = inviteData.phone;
-                
-                try {
-                  await setDoc(profileRef, newProfile);
-                } catch (e: any) {
-                  // Suppress noisy UI alerts for background profile creation failures
-                  if (e?.message?.includes('Quota exceeded') || String(e).includes('resource-exhausted')) {
-                    setIsQuotaExceeded(true);
-                  }
-                  console.warn("Could not create profile (Quota?):", e);
-                }
+
                 setUserProfile(newProfile);
                 setIsAuthLoading(false);
+
+                // Create user profile document once for brand-new users
+                if (!isWriteQuotaExceeded() && !createdProfileUidsRef.current.has(currentUser.uid)) {
+                  createdProfileUidsRef.current.add(currentUser.uid);
+                  setDoc(profileRef, newProfile, { merge: true }).catch((err) => {
+                    if (isQuotaError(err)) {
+                      markWriteQuotaExceeded(err);
+                      setIsQuotaExceeded(true);
+                    } else {
+                      console.warn('Initial profile creation warning:', err);
+                    }
+                  });
+                }
               }
             } catch (err: any) {
               console.error("Internal profile error:", err);
               setIsAuthLoading(false);
-              if (err?.message?.includes('Quota exceeded') || String(err).includes('resource-exhausted')) {
-                window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { error: String(err) } }));
+              if (isQuotaError(err)) {
+                markWriteQuotaExceeded(err);
               }
             }
           }, (err: any) => {
             clearTimeout(authTimeout);
             console.error("Profile error:", err);
             setIsAuthLoading(false);
-            if (err?.message?.includes('Quota exceeded') || String(err).includes('resource-exhausted')) {
-              window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { error: String(err) } }));
+            if (isQuotaError(err)) {
+              markWriteQuotaExceeded(err);
             }
           });
-        }, (err: any) => {
-          console.error("Invite list error:", err);
-          if (unsubscribeProfile) unsubscribeProfile();
-          unsubscribeProfile = onSnapshot(profileRef, (pDoc) => {
-             clearTimeout(authTimeout);
-             if (pDoc.exists()) {
-               setUserProfile(pDoc.data() as UserProfile);
-             }
-             setIsAuthLoading(false);
+        };
+
+        if (!userEmail) {
+          attachProfileListener();
+        } else {
+          let inviteResolved = false;
+          let dirResolved = false;
+          const maybeAttach = () => {
+            if (inviteResolved && dirResolved) {
+              attachProfileListener();
+            }
+          };
+
+          const inviteRef = doc(db, 'invitedDrivers', userEmail);
+          unsubscribeInvite = onSnapshot(inviteRef, (inviteDoc) => {
+            currentInviteState = {
+              isInvited: inviteDoc.exists(),
+              inviteData: inviteDoc.exists() ? inviteDoc.data() : null,
+            };
+            inviteResolved = true;
+            maybeAttach();
+          }, (err: any) => {
+            console.warn("Invite list warning:", err);
+            if (isQuotaError(err)) markWriteQuotaExceeded(err);
+            currentInviteState = { isInvited: false, inviteData: null };
+            inviteResolved = true;
+            maybeAttach();
           });
-        });
+
+          const adminDirRef = doc(db, 'adminDirectory', userEmail);
+          unsubscribeAdminDir = onSnapshot(adminDirRef, (dirDoc) => {
+            currentDirEntry = dirDoc.exists() ? (dirDoc.data() as AdminDirectoryEntry) : null;
+            dirResolved = true;
+            maybeAttach();
+          }, (err: any) => {
+            console.warn("Admin directory lookup warning:", err);
+            if (isQuotaError(err)) markWriteQuotaExceeded(err);
+            currentDirEntry = null;
+            dirResolved = true;
+            maybeAttach();
+          });
+        }
       } else {
         setUserProfile(null);
         setIsAuthLoading(false);
@@ -341,6 +517,7 @@ export default function App() {
       unsubscribeAuth();
       if (unsubscribeProfile) (unsubscribeProfile as () => void)();
       if (unsubscribeInvite) (unsubscribeInvite as () => void)();
+      if (unsubscribeAdminDir) (unsubscribeAdminDir as () => void)();
     };
   }, []);
 
@@ -355,7 +532,6 @@ export default function App() {
     // Check Firestore Connectivity
     const checkConnection = async () => {
       try {
-        const { doc, getDocFromServer } = await import('firebase/firestore');
         const testDoc = doc(db, 'pickupPoints', 'connection-test');
         await getDocFromServer(testDoc).catch(() => {}); // Just a ping
         console.log('Firestore: Connectivity Active');
@@ -364,15 +540,6 @@ export default function App() {
       }
     };
     checkConnection();
-    
-    const handleQuotaExceeded = () => {
-      setIsQuotaExceeded(true);
-    };
-    window.addEventListener('firestore-quota-exceeded', handleQuotaExceeded);
-    
-    return () => {
-      window.removeEventListener('firestore-quota-exceeded', handleQuotaExceeded);
-    }
   }, []);
 
   const handleSignIn = async () => {
@@ -387,26 +554,26 @@ export default function App() {
       const errorCode = error.code || 'unknown';
       const errorMessage = error.message || 'No detailed message provided';
       
-      if (errorCode === 'auth/popup-blocked') {
+      if (errorCode === 'auth/popup-blocked' || errorCode === 'auth/operation-not-supported-in-this-environment') {
         showAlert(
           'Popup Blocked', 
-          'เบราว์เซอร์ของคุณบล็อกหน้าต่างเข้าสู่ระบบ โปรดอนุญาตป๊อปอัพ หรือคลิกปุ่ม "Open in new tab" ที่มุมขวาบนเพื่อใช้งาน (Your browser blocked the login popup. Please allow popups or click "Open in new tab" in the top right corner.)', 
+          'เบราว์เซอร์ของคุณบล็อกหน้าต่างเข้าสู่ระบบ (เช่น เปิดผ่านแอป LINE/Facebook) กรุณาเปิดลิงก์ในเบราว์เซอร์ Chrome / Safari หรืออนุญาตป๊อปอัพ แล้วลองใหม่อีกครั้ง', 
           'warning'
         );
       } else if (errorCode === 'auth/unauthorized-domain') {
         showAlert(
           'Unauthorized Domain',
-          `โดเมนนี้ (${window.location.hostname}) ยังไม่ได้รับการอนุญาตใน Firebase Console โปรดเปิดแอปในหน้าต่างใหม่ (Open in New Tab) หรือเพิ่มโดเมนใน Firebase Console Authorized domains (This domain is not authorized in Firebase. Please open in New Tab or add to Authorized domains.)`,
+          `โดเมนนี้ (${window.location.hostname}) ยังไม่ได้รับการอนุญาตใน Firebase Console โปรดเปิดแอปในหน้าต่างใหม่ (Open in New Tab) หรือเพิ่มโดเมนใน Firebase Console Authorized domains`,
           'danger'
         );
       } else if (errorCode === 'auth/cancelled-popup-request') {
         showAlert(
           'Login Interrupted',
-          'การเชื่อมต่อถูกขัดจังหวะ หากคุณเห็นข้อความนี้บ่อยครั้ง โปรดคลิกปุ่ม "Open in New Tab" ที่มุมขวาบนเพื่อความเสถียรสูงสุด (Connection interrupted. If this persists, please click "Open in New Tab" in the top right for better stability.)',
+          'การเชื่อมต่อถูกขัดจังหวะ กรุณาลองคลิก Sign In อีกครั้ง หรือเปิดใช้งานผ่านเบราว์เซอร์ Chrome / Safari',
           'warning'
         );
       } else if (errorCode !== 'auth/popup-closed-by-user') {
-        const tip = errorCode === 'auth/network-request-failed' ? 'โปรดตรวจสอบการเชื่อมต่ออินเทอร์เน็ต (Check internet connection)' : 'ลองเปิดแอปในแท็บใหม่ (Try opening in a new tab)';
+        const tip = errorCode === 'auth/network-request-failed' ? 'โปรดตรวจสอบการเชื่อมต่ออินเทอร์เน็ต (Check internet connection)' : 'ลองเปิดแอปในเบราว์เซอร์ Chrome หรือ Safari';
         showAlert('Login Failed', `ไม่สามารถเข้าสู่ระบบได้: ${errorMessage} [Code: ${errorCode}]\n\n${tip}`, 'danger');
       }
     } finally {
@@ -417,6 +584,7 @@ export default function App() {
   const handleSignOut = async () => {
     try {
       await auth.signOut();
+      setCachedFormsAccessToken(null);
       setActiveTab('register');
     } catch (err) {
       console.error("Logout error:", err);
@@ -431,15 +599,18 @@ export default function App() {
   ];
 
   const userEmail = user?.email?.toLowerCase().trim() || '';
-  const isSuperAdmin = userEmail ? SUPER_ADMINS.includes(userEmail) : false;
-  
-  if (user && isSuperAdmin) {
-    console.log("User identified as Super Admin in UI:", userEmail);
-  }
-
-  const isAdmin = userProfile?.role === 'admin' || isSuperAdmin;
-  const isDriver = (userProfile?.role === 'driver' && userProfile?.approvalStatus === 'approved') || isSuperAdmin;
-  const isPendingApproval = userProfile?.approvalStatus === 'pending' && !isSuperAdmin;
+  const isPrimaryMaster = userEmail === PRIMARY_MASTER_ADMIN;
+  const isAdmin = Boolean(user && (isPrimaryMaster || userProfile?.role === 'admin'));
+  const isMasterAdmin = Boolean(
+    user &&
+      (isPrimaryMaster ||
+        (userProfile?.role === 'admin' && (userProfile?.adminLevel || 'master') === 'master'))
+  );
+  const effectiveAdminLevel: AdminLevel = isMasterAdmin ? 'master' : 'logistic';
+  const isDriver = Boolean(
+    isMasterAdmin || (userProfile?.role === 'driver' && userProfile?.approvalStatus === 'approved')
+  );
+  const isPendingApproval = userProfile?.approvalStatus === 'pending' && !isMasterAdmin;
 
   const handleRegisterAsDriver = async () => {
     if (!user || isQuotaExceeded) return;
@@ -458,6 +629,7 @@ export default function App() {
       await setDoc(doc(db, 'drivers', user.uid), {
         name: driverName,
         phone: '000-000-0000', // Placeholder, driver can update later
+        email: userEmail || user.email?.toLowerCase() || '',
         status: 'active'
       });
 
@@ -474,31 +646,68 @@ export default function App() {
     }
   };
 
+  const googleMapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+
   return (
     <ErrorBoundary>
+      <APIProvider
+        apiKey={googleMapsApiKey}
+        language="th"
+        region="TH"
+        libraries={['places', 'marker', 'routes']}
+        onError={(err) => console.warn('Google Maps load warning:', err)}
+      >
       <NotificationManager />
-      <div className="min-h-screen bg-slate-50 font-sans text-slate-900">
+      <div className="min-h-screen relative font-sans text-slate-900 overflow-x-hidden">
+      {/* Backdrop Image */}
+      <div className="fixed inset-0 -z-10 pointer-events-none select-none overflow-hidden bg-slate-900">
+        <img
+          src={backgroundImageSrc}
+          alt={backgroundImageAlt}
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover object-center transition-opacity duration-500 scale-[1.01]"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-slate-950/55 via-slate-900/40 to-slate-100/90" />
+        <div className="absolute inset-0 backdrop-blur-[1.5px]" />
+      </div>
+
+      {isGmpQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       {/* Header */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-50 shadow-sm">
+      <header className="bg-white/90 backdrop-blur-md border-b border-white/60 sticky top-0 z-[60] shadow-sm">
         {isQuotaExceeded && (
           <div className="bg-red-600 text-white px-4 py-2 text-center text-xs font-black uppercase tracking-widest animate-pulse">
             Database Quota Limit Reached - Using Read-Only Capacity (โควต้าการเขียนเต็ม - ใช้งานได้เฉพาะการอ่าน)
           </div>
         )}
-        <div className="max-w-[1800px] mx-auto px-6 lg:px-10 h-20 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-indigo-200">
-              <MapPin className="w-6 h-6" />
+        <div className="max-w-[1800px] mx-auto px-3 sm:px-6 lg:px-10 h-16 sm:h-20 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 bg-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-indigo-200 shrink-0">
+              <MapPin className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
-            <div>
-              <h1 className="font-black text-xl tracking-tight text-indigo-900 leading-none">SBS Transportation support</h1>
-              <p className="text-[10px] font-bold text-indigo-500 uppercase tracking-[0.2em] mt-1">Logistics System</p>
+            <div className="min-w-0">
+              <h1 className="font-black text-base sm:text-xl tracking-tight text-indigo-900 leading-none truncate">ATC Transportation</h1>
+              <p className="text-[9px] sm:text-[10px] font-bold text-indigo-500 uppercase tracking-[0.15em] sm:tracking-[0.2em] mt-0.5 sm:mt-1 truncate">local Thai guide &amp; travel support</p>
             </div>
           </div>
 
           <nav className="hidden md:flex items-center gap-1 bg-slate-100 p-1 rounded-2xl">
             {tabs.filter(t => {
-              if (isSuperAdmin) return true;
+              if (isMasterAdmin) return true;
               if (t.id === 'admin') return isAdmin;
               if (t.id === 'driver') return isDriver;
               return true;
@@ -519,10 +728,30 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            <GoogleTranslateSwitcher />
+            {user && isAdmin && (
+              <AdminAlertBell
+                userEmail={user.email}
+                adminLevel={effectiveAdminLevel}
+                isQuotaExceeded={isQuotaExceeded}
+                onOpenTicketAction={(reg, action) => {
+                  setActiveTab('admin');
+                  setPendingAdminAlertAction({ registration: reg, action });
+                }}
+                onOpenApplications={
+                  isMasterAdmin
+                    ? () => {
+                        setActiveTab('admin');
+                        setPendingAdminAlertAction({ action: 'drivers' });
+                      }
+                    : undefined
+                }
+              />
+            )}
             {user ? (
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-2 bg-indigo-50 px-3 py-1.5 rounded-full border border-indigo-100 mr-1">
+              <div className="flex items-center gap-1 sm:gap-2">
+                <div className="flex items-center gap-2 bg-indigo-50 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full border border-indigo-100">
                   <img 
                     src={user.photoURL || ''} 
                     alt={user.displayName || ''} 
@@ -543,7 +772,7 @@ export default function App() {
               <button 
                 onClick={handleSignIn}
                 disabled={isLoggingIn}
-                className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100 disabled:opacity-50"
+                className="flex items-center gap-2 px-3 sm:px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs sm:text-sm font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100 disabled:opacity-50 whitespace-nowrap"
               >
                 {isLoggingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
                 {isLoggingIn ? 'Signing In...' : 'Sign In'}
@@ -554,9 +783,9 @@ export default function App() {
       </header>
 
       {/* Mobile Nav */}
-      <nav className="md:hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-white/80 backdrop-blur-xl border border-slate-200 p-1.5 rounded-3xl shadow-2xl flex items-center gap-1">
+      <nav className="md:hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-white/80 backdrop-blur-xl border border-slate-200 p-1.5 rounded-3xl shadow-2xl flex items-center gap-1">
         {tabs.filter(t => {
-          if (isSuperAdmin) return true;
+          if (isMasterAdmin) return true;
           if (t.id === 'admin') return isAdmin;
           if (t.id === 'driver') return isDriver;
           return true;
@@ -578,23 +807,50 @@ export default function App() {
       </nav>
 
       {/* Main Content */}
-      <main className="max-w-[1800px] mx-auto px-6 lg:px-10 py-8 flex flex-col items-center">
+      <main className="max-w-[1800px] mx-auto px-3 sm:px-6 lg:px-10 py-5 sm:py-8 flex flex-col items-center">
         {isQuotaExceeded && (
           <motion.div 
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
-            className="w-full max-w-4xl mb-8 p-6 bg-red-600 text-white rounded-3xl flex items-center gap-6 shadow-2xl shadow-red-200"
+            className="w-full max-w-4xl mb-8 p-6 bg-red-600 text-white rounded-3xl flex items-start sm:items-center gap-6 shadow-2xl shadow-red-200"
           >
             <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center shrink-0">
               <AlertCircle className="w-10 h-10" />
             </div>
-            <div>
+            <div className="space-y-1.5">
               <h3 className="text-xl font-black uppercase tracking-tight">Write Quota Exceeded / โควต้าการเขียนเต็ม</h3>
-              <p className="text-sm font-bold text-red-100 mt-1">
-                ขณะนี้ปริมาณการใช้งานถึงขีดจำกัดสำหรับวันนี้แล้ว (Write Limit Reached). ท่านยังสามารถดูข้อมูลเดิมได้ แต่จะไม่สามารถลงทะเบียนใหม่หรือแก้ไขข้อมูลได้ในขณะนี้ ระบบจะรีเซ็ตในวันพรุ่งนี้เวลา 14:00 น.
+              <p className="text-sm font-bold text-red-100">
+                ขณะนี้ปริมาณการเขียนข้อมูลถึงขีดจำกัดฟรีรายวันแล้ว (Free daily write units reached). ท่านยังสามารถดูข้อมูลเดิมได้ แต่จะไม่สามารถลงทะเบียนใหม่หรือแก้ไขข้อมูลได้ในขณะนี้ ระบบจะรีเซ็ตในวันพรุ่งนี้เวลา 14:00 น. (Midnight PT)
               </p>
-              <p className="text-xs text-red-200 mt-2 italic font-medium">
-                Daily free-tier write limits reached. Read-only mode active. Resets at midnight PT.
+              <p className="text-xs text-red-100/90 font-medium flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>Read-only mode active. Limits details:</span>
+                <a
+                  href="https://firebase.google.com/pricing#cloud-firestore"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-bold text-white hover:text-red-100"
+                >
+                  Firestore Pricing (Spark Plan)
+                </a>
+                <span>·</span>
+                <a
+                  href="https://console.firebase.google.com/project/gen-lang-client-0138033294/firestore/databases/ai-studio-ba6faefc-accb-4a5d-9fd6-ffd5c80983a0/data?openUpgradeDialog=true"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-bold text-white hover:text-red-100"
+                >
+                  Open Firebase Console
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearWriteQuotaFlag();
+                    window.location.reload();
+                  }}
+                  className="ml-auto px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white font-bold transition-colors"
+                >
+                  ตรวจสอบโควต้าอีกครั้ง (Retry)
+                </button>
               </p>
             </div>
           </motion.div>
@@ -620,9 +876,176 @@ export default function App() {
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -20 }}
-              className="w-full flex justify-center"
+              className="w-full flex flex-col items-center space-y-4"
             >
-              <RegistrationForm isQuotaExceeded={isQuotaExceeded} />
+              {/* Clean Navigation Switcher */}
+              <div className="w-full max-w-2xl lg:max-w-6xl flex flex-wrap items-center justify-between gap-2 p-1.5 bg-white/95 backdrop-blur-md rounded-xl border border-slate-200/80 shadow-sm">
+                <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setPassengerPage('home')}
+                    className={cn(
+                      'flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0',
+                      passengerPage === 'home'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    )}
+                  >
+                    หน้าแรก · บริการรถพรีเมี่ยม &amp; ความปลอดภัย
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPassengerPage('tourism')}
+                    className={cn(
+                      'flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0',
+                      passengerPage === 'tourism'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    )}
+                  >
+                    หน้า 2 · ข้อมูลท่องเที่ยวในประเทศ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPassengerPage('passenger-register')}
+                    className={cn(
+                      'flex-1 sm:flex-initial px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                      passengerPage === 'passenger-register'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    )}
+                  >
+                    ผู้โดยสารระหว่างประเทศ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPassengerPage('driver-training')}
+                    className={cn(
+                      'flex-1 sm:flex-initial px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                      passengerPage === 'driver-training'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    )}
+                  >
+                    ลงทะเบียนอบรมคนขับรถ
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReturnPage(passengerPage === 'tourism' ? 'tourism' : 'home');
+                    setPassengerPage('booking');
+                    setTimeout(() => {
+                      bookingFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 80);
+                  }}
+                  className={cn(
+                    'w-full sm:w-auto px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0',
+                    passengerPage === 'booking'
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                  )}
+                >
+                  จองตั๋วเพื่อนัดหมาย / ตั๋วของฉัน
+                </button>
+              </div>
+
+              {passengerPage === 'home' && (
+                <CompanyPremiumShowcase
+                  currentUser={user}
+                  isAdmin={isAdmin}
+                  onSignIn={handleSignIn}
+                  onBookNow={(destination) => {
+                    setSelectedTravelDestination(destination ?? null);
+                    setReturnPage('home');
+                    setPassengerPage('booking');
+                    setTimeout(() => {
+                      bookingFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 80);
+                  }}
+                  onExploreTourism={() => {
+                    setPassengerPage('tourism');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onViewTickets={() => {
+                    setReturnPage('home');
+                    setPassengerPage('booking');
+                    setTimeout(() => {
+                      window.dispatchEvent(new CustomEvent('open-my-tickets'));
+                    }, 100);
+                  }}
+                  onOpenRegistrationPortal={(track) => {
+                    setPassengerPage(track === 'driver' ? 'driver-training' : 'passenger-register');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                />
+              )}
+
+              {passengerPage === 'tourism' && (
+                <ThailandSafetyShowcase
+                  selectedSceneId={selectedSceneId}
+                  onSelectScene={setSelectedSceneId}
+                  onBackToHome={() => {
+                    setPassengerPage('home');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onStartBooking={(destination) => {
+                    if (destination) {
+                      setSelectedTravelDestination(destination);
+                    }
+                    setReturnPage('tourism');
+                    setPassengerPage('booking');
+                    setTimeout(() => {
+                      bookingFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 80);
+                  }}
+                  onViewTickets={() => {
+                    setReturnPage('tourism');
+                    setPassengerPage('booking');
+                    setTimeout(() => {
+                      window.dispatchEvent(new CustomEvent('open-my-tickets'));
+                    }, 100);
+                  }}
+                />
+              )}
+
+              {(passengerPage === 'passenger-register' || passengerPage === 'driver-training') && (
+                <RegistrationPortal
+                  currentUser={user}
+                  userProfile={userProfile}
+                  initialTrack={passengerPage === 'driver-training' ? 'driver' : 'passenger'}
+                  onSignIn={handleSignIn}
+                  onProceedToBooking={() => {
+                    setReturnPage('home');
+                    setPassengerPage('booking');
+                    setTimeout(() => {
+                      bookingFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 80);
+                  }}
+                  onBackToHome={() => {
+                    setPassengerPage('home');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onMemberUpdated={(updated) => setUserProfile(updated)}
+                  isQuotaExceeded={isQuotaExceeded}
+                />
+              )}
+
+              {passengerPage === 'booking' && (
+                <div ref={bookingFormRef} className="w-full flex justify-center">
+                  <RegistrationForm
+                    isQuotaExceeded={isQuotaExceeded}
+                    initialTravelDestination={selectedTravelDestination}
+                    backButtonLabel={
+                      returnPage === 'tourism'
+                        ? '← กลับหน้า 2 (ข้อมูลท่องเที่ยวในประเทศ)'
+                        : '← กลับหน้าแรก (แนะนำบริษัทและความปลอดภัย)'
+                    }
+                    onBackToShowcase={() => setPassengerPage(returnPage)}
+                  />
+                </div>
+              )}
             </motion.div>
           )}
 
@@ -671,7 +1094,13 @@ export default function App() {
                   <p className="text-slate-500 font-medium">กำลังตรวจสอบสิทธิ์...</p>
                 </div>
               ) : isAdmin ? (
-                <AdminDashboard isQuotaExceeded={isQuotaExceeded} />
+                <AdminDashboard
+                  isQuotaExceeded={isQuotaExceeded}
+                  adminLevel={effectiveAdminLevel}
+                  userProfile={userProfile}
+                  pendingAlertAction={pendingAdminAlertAction}
+                  onClearPendingAlertAction={() => setPendingAdminAlertAction(null)}
+                />
               ) : (
                 <div className="max-w-md w-full bg-white p-12 rounded-3xl shadow-2xl border border-slate-100 text-center space-y-6">
                   <div className="w-20 h-20 bg-indigo-100 rounded-3xl flex items-center justify-center mx-auto text-indigo-600">
@@ -709,9 +1138,9 @@ export default function App() {
       </main>
 
       {/* Footer */}
-      <footer className="py-12 border-t border-slate-200 text-center">
-        <p className="text-slate-400 text-sm font-medium">
-          &copy; 2026 Base HIB Hatyai Logistics. All rights reserved.
+      <footer className="py-8 pb-28 md:py-10 bg-white/80 backdrop-blur-sm border-t border-slate-200/70 text-center px-4">
+        <p className="text-slate-600 text-xs sm:text-sm font-medium leading-relaxed">
+          &copy; 2026 ATC Transportation · แหล่งข้อมูลการท่องเที่ยวแห่งประเทศไทย (ททท.) และบริการดูแลการเดินทางทั่วไทยอย่างสะดวกสบายและปลอดภัย
         </p>
       </footer>
       <Modal 
@@ -723,6 +1152,7 @@ export default function App() {
         showCancel={false}
       />
     </div>
+    </APIProvider>
     </ErrorBoundary>
   );
 }

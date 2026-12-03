@@ -34,32 +34,106 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
     }
 
+    function authEmailLower() {
+      return ('email' in request.auth.token && request.auth.token.email is string)
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isPrimaryMasterAdmin() {
+      return isAuthenticated() &&
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) &&
+        authEmailLower() == "nitislb@gmail.com";
+    }
+
+    function isVerifiedLegacySuperAdmin() {
+      let authEmail = authEmailLower();
+      return isAuthenticated() &&
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) && (
+          authEmail == "nitislb@gmail.com" ||
+          authEmail == "sirimonsuwanno@gmail.com" ||
+          authEmail == "natnicha.b43@gmail.com" ||
+          authEmail == "natnichab43@gmail.com" ||
+          authEmail == "muay280243@gmail.com" ||
+          authEmail == "baibua1703@gmail.com"
+        );
+    }
+
+    function hasDirectoryEntry(emailLower) {
+      return emailLower != '' && exists(/databases/$(database)/documents/adminDirectory/$(emailLower));
+    }
+
+    function getDirectoryEntry(emailLower) {
+      return get(/databases/$(database)/documents/adminDirectory/$(emailLower)).data;
+    }
+
+    function isMasterAdmin() {
+      let email = authEmailLower();
+      return isPrimaryMasterAdmin() || (
+        isAuthenticated() && (
+          (hasDirectoryEntry(email) &&
+            getDirectoryEntry(email).status == 'active' &&
+            getDirectoryEntry(email).adminLevel == 'master') ||
+          (!hasDirectoryEntry(email) && (
+            (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'admin' &&
+             (!('adminLevel' in get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data) ||
+              get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.adminLevel == null ||
+              get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.adminLevel == 'master')) ||
+            (!exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+             isVerifiedLegacySuperAdmin())
+          ))
+        )
+      );
+    }
+
+    function isLogisticAdmin() {
+      let email = authEmailLower();
+      return isAuthenticated() && !isPrimaryMasterAdmin() && (
+        (hasDirectoryEntry(email) &&
+          getDirectoryEntry(email).status == 'active' &&
+          getDirectoryEntry(email).adminLevel == 'logistic') ||
+        (!hasDirectoryEntry(email) &&
+          exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'admin' &&
+          get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.adminLevel == 'logistic')
+      );
+    }
+
     function isAdmin() {
-      let authEmail = request.auth.token.get('email', request.auth.token.email).lower();
-      return isAuthenticated() && (
-        authEmail == "nitislb@gmail.com" ||
-        authEmail == "sirimonsuwanno@gmail.com" ||
-        authEmail == "natnicha.b43@gmail.com" ||
-        authEmail == "natnichab43@gmail.com" ||
-        authEmail == "muay280243@gmail.com" ||
-        (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'admin')
+      return isMasterAdmin() || isLogisticAdmin();
+    }
+
+    function isTicketAssignedToCurrentLogisticAdmin(regData) {
+      let email = authEmailLower();
+      return isLogisticAdmin() && (
+        ('assignedAdminUid' in regData && regData.assignedAdminUid == request.auth.uid) ||
+        (email != '' && 'assignedAdminEmail' in regData && regData.assignedAdminEmail is string && regData.assignedAdminEmail.lower() == email)
       );
     }
 
     function isDriver() {
-      let authEmail = request.auth.token.get('email', '').lower();
       return isAuthenticated() && (
-        isAdmin() || (
-          exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'driver' && 
-          get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.approvalStatus == 'approved'
-        )
+        isAdmin() ||
+        (exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'driver' && 
+         get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.approvalStatus == 'approved') ||
+        (authEmailLower() != '' &&
+         ('email_verified' in request.auth.token && request.auth.token.email_verified == true) && (
+           exists(/databases/$(database)/documents/invitedDrivers/$(authEmailLower())) ||
+           authEmailLower() == "woraphat528@gmail.com" ||
+           authEmailLower() == "pumin_fill@hotmail.com" ||
+           authEmailLower() == "mnisuwrrnxastawuthi@gmail.com"
+         ))
       );
     }
 
     function isOwner(uid) {
       return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidUserProfile(data) {
@@ -70,55 +144,335 @@ service cloud.firestore {
              data.uid is string &&
              data.email is string &&
              data.role in validRoles &&
+             (!('adminLevel' in data) || data.adminLevel in ['master', 'logistic'] || data.adminLevel == null) &&
              (!('driverId' in data) || data.driverId is string) &&
              (!('approvalStatus' in data) || data.approvalStatus in validStatuses) &&
              (!('priority' in data) || data.priority is number) &&
+             (!('priorityLevel' in data) || data.priorityLevel in ['high', 'medium', 'low'] || data.priorityLevel == null) &&
+             (!('priorityRemark' in data) || (data.priorityRemark is string && data.priorityRemark.size() <= 300) || data.priorityRemark == null) &&
              (!('position' in data) || data.position is string) &&
+             (!('allowCustomBooking' in data) || data.allowCustomBooking is bool) &&
              (!('lastActive' in data) || data.lastActive is timestamp);
+    }
+
+    function isValidAdminDirectoryEntry(data, emailDocId) {
+      let requiredFields = ['email', 'name', 'adminLevel', 'status'];
+      let allowedFields = ['email', 'name', 'adminLevel', 'status', 'position', 'notes', 'uid', 'source', 'addedBy', 'updatedBy', 'createdAt', 'updatedAt'];
+      return data.keys().hasAll(requiredFields) &&
+             data.keys().hasOnly(allowedFields) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.email.lower() == emailDocId.lower() &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             data.adminLevel in ['master', 'logistic'] &&
+             data.status in ['active', 'revoked', 'removed'] &&
+             (!('position' in data) || (data.position is string && data.position.size() <= 120) || data.position == null) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400) || data.notes == null) &&
+             (!('uid' in data) || (data.uid is string && data.uid.size() <= 128) || data.uid == null) &&
+             (!('source' in data) || data.source in ['legacy_super_admin', 'user_profile', 'ticket_history', 'manual'] || data.source == null) &&
+             (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 160) || data.addedBy == null) &&
+             (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160) || data.updatedBy == null) &&
+             (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt == null) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt == null);
     }
 
     function isValidDriverApplication(data) {
       let requiredFields = ['uid', 'email', 'driverName', 'phoneNumber', 'vehiclePlate', 'status', 'createdAt'];
       let validStatuses = ['pending', 'approved', 'rejected'];
       return data.keys().hasAll(requiredFields) &&
-             data.uid is string &&
-             data.email is string &&
-             data.driverName is string &&
-             data.phoneNumber is string &&
-             data.vehiclePlate is string &&
+             data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 120 &&
+             data.phoneNumber is string && data.phoneNumber.size() >= 8 && data.phoneNumber.size() <= 20 &&
+             data.vehiclePlate is string && data.vehiclePlate.size() >= 1 && data.vehiclePlate.size() <= 30 &&
              data.status in validStatuses &&
+             (!('experience' in data) || (data.experience is string && data.experience.size() <= 1000) || data.experience == null) &&
+             (!('vehicleType' in data) || (data.vehicleType is string && data.vehicleType.size() <= 60) || data.vehicleType == null) &&
+             (!('vehicleCapacity' in data) || (data.vehicleCapacity is number && data.vehicleCapacity >= 1 && data.vehicleCapacity <= 60) || data.vehicleCapacity == null) &&
+             (!('nationalIdOrLicense' in data) || (data.nationalIdOrLicense is string && data.nationalIdOrLicense.size() <= 40) || data.nationalIdOrLicense == null) &&
+             (!('licenseType' in data) || (data.licenseType is string && data.licenseType.size() <= 100) || data.licenseType == null) &&
+             (!('yearsOfExperience' in data) || (data.yearsOfExperience is number && data.yearsOfExperience >= 0 && data.yearsOfExperience <= 60) || data.yearsOfExperience == null) &&
+             (!('defensiveDrivingModulesCompleted' in data) || (data.defensiveDrivingModulesCompleted is list && data.defensiveDrivingModulesCompleted.size() <= 10 && (data.defensiveDrivingModulesCompleted.size() == 0 || data.defensiveDrivingModulesCompleted[0] is string)) || data.defensiveDrivingModulesCompleted == null) &&
+             (!('flowersInspectionMastered' in data) || data.flowersInspectionMastered is bool || data.flowersInspectionMastered == null) &&
+             (!('sixteenHourRuleAcknowledged' in data) || data.sixteenHourRuleAcknowledged is bool || data.sixteenHourRuleAcknowledged == null) &&
+             (!('assessmentScore' in data) || (data.assessmentScore is number && data.assessmentScore >= 0 && data.assessmentScore <= 100) || data.assessmentScore == null) &&
+             (!('assessmentCorrectCount' in data) || (data.assessmentCorrectCount is number && data.assessmentCorrectCount >= 0 && data.assessmentCorrectCount <= 50) || data.assessmentCorrectCount == null) &&
+             (!('assessmentTotalCount' in data) || (data.assessmentTotalCount is number && data.assessmentTotalCount >= 1 && data.assessmentTotalCount <= 50) || data.assessmentTotalCount == null) &&
+             (!('assessmentPassed' in data) || data.assessmentPassed is bool || data.assessmentPassed == null) &&
+             (!('trainingCompletedAt' in data) || data.trainingCompletedAt is timestamp || data.trainingCompletedAt == null) &&
              data.createdAt is timestamp;
     }
 
-    function isValidRegistration(data) {
-      let requiredFields = ['uid', 'fullName', 'phoneNumber', 'destination', 'travelDate', 'status', 'createdAt'];
-      let validStatuses = ['pending', 'verified', 'acknowledged', 'assigned', 'en_route', 'completed', 'cancelled', 'rejected'];
-      
+    function isValidPassengerProfile(data) {
+      let requiredFields = [
+        'uid', 'email', 'title', 'firstNameEn', 'lastNameEn', 'thaiFullName',
+        'dateOfBirth', 'nationality', 'documentType', 'documentNumber',
+        'documentExpiryDate', 'phoneNumber', 'emergencyContactName',
+        'emergencyContactPhone', 'consentAccepted'
+      ];
       return data.keys().hasAll(requiredFields) &&
-             data.uid is string &&
-             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
-             data.phoneNumber is string && data.phoneNumber.size() >= 10 && data.phoneNumber.size() <= 15 &&
-             data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 100 &&
-             data.travelDate is string &&
+             data.uid is string && data.uid == request.auth.uid &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.title in ['Mr.', 'Mrs.', 'Ms.', 'Dr.'] &&
+             data.firstNameEn is string && data.firstNameEn.size() >= 1 && data.firstNameEn.size() <= 100 &&
+             (!('middleNameEn' in data) || (data.middleNameEn is string && data.middleNameEn.size() <= 100) || data.middleNameEn == null) &&
+             data.lastNameEn is string && data.lastNameEn.size() >= 1 && data.lastNameEn.size() <= 100 &&
+             data.thaiFullName is string && data.thaiFullName.size() >= 1 && data.thaiFullName.size() <= 120 &&
+             data.dateOfBirth is string && data.dateOfBirth.size() >= 8 && data.dateOfBirth.size() <= 20 &&
+             (!('gender' in data) || data.gender in ['Male', 'Female', 'Prefer not to say'] || data.gender == null) &&
+             data.nationality is string && data.nationality.size() >= 1 && data.nationality.size() <= 80 &&
+             data.documentType in ['Passport', 'National ID'] &&
+             data.documentNumber is string && data.documentNumber.size() >= 4 && data.documentNumber.size() <= 40 &&
+             (!('issuingCountry' in data) || (data.issuingCountry is string && data.issuingCountry.size() <= 80) || data.issuingCountry == null) &&
+             data.documentExpiryDate is string && data.documentExpiryDate.size() >= 8 && data.documentExpiryDate.size() <= 20 &&
+             data.phoneNumber is string && data.phoneNumber.size() >= 8 && data.phoneNumber.size() <= 20 &&
+             (!('alternateContact' in data) || (data.alternateContact is string && data.alternateContact.size() <= 100) || data.alternateContact == null) &&
+             data.emergencyContactName is string && data.emergencyContactName.size() >= 1 && data.emergencyContactName.size() <= 120 &&
+             (!('emergencyContactRelation' in data) || (data.emergencyContactRelation is string && data.emergencyContactRelation.size() <= 60) || data.emergencyContactRelation == null) &&
+             data.emergencyContactPhone is string && data.emergencyContactPhone.size() >= 8 && data.emergencyContactPhone.size() <= 20 &&
+             (!('preferredVehicleClass' in data) || data.preferredVehicleClass in ['Executive Sedan', 'VIP Cabin Van', 'Multi-Drop Charter'] || data.preferredVehicleClass == null) &&
+             (!('frequentAirport' in data) || (data.frequentAirport is string && data.frequentAirport.size() <= 80) || data.frequentAirport == null) &&
+             (!('organizationName' in data) || (data.organizationName is string && data.organizationName.size() <= 120) || data.organizationName == null) &&
+             (!('specialAssistance' in data) || (data.specialAssistance is list && data.specialAssistance.size() <= 10 && (data.specialAssistance.size() == 0 || data.specialAssistance[0] is string)) || data.specialAssistance == null) &&
+             (!('travelNotes' in data) || (data.travelNotes is string && data.travelNotes.size() <= 400) || data.travelNotes == null) &&
+             (!('memberCode' in data) || (data.memberCode is string && data.memberCode.size() <= 40) || data.memberCode == null) &&
+             data.consentAccepted == true &&
+             (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt == null) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt == null);
+    }
+
+    function isValidRegistrationCreate(data) {
+      let requiredFields = ['uid', 'fullName', 'phoneNumber', 'destination', 'travelDate', 'status', 'createdAt'];
+      let validStatuses = ['pending', 'verified', 'acknowledged', 'assigned', 'en_route', 'completed', 'cancelled', 'rejected', 'driver_rejected'];
+      let validResponseStatuses = ['pending', 'accepted', 'rejected'];
+      let validCostStatuses = ['unquoted', 'quoted', 'negotiating', 'confirmed'];
+      let validPlanStatuses = ['none', 'driver_recommended', 'pending_customer_approval', 'customer_approved', 'customer_revision_requested', 'admin_approved', 'admin_revision_requested'];
+
+      return data.keys().hasAll(requiredFields) &&
+             data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 200 &&
+             data.phoneNumber is string && data.phoneNumber.size() >= 1 && data.phoneNumber.size() <= 50 &&
+             data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 500 &&
+             data.travelDate is string && data.travelDate.size() >= 1 && data.travelDate.size() <= 100 &&
              data.status in validStatuses &&
+             (!('tripScope' in data) || data.tripScope in ['in_city', 'outside_city'] || data.tripScope == null) &&
+             (!('priority' in data) || data.priority is number || data.priority == null) &&
+             (!('priorityLevel' in data) || data.priorityLevel in ['high', 'medium', 'low'] || data.priorityLevel == null) &&
+             (!('priorityRemark' in data) || (data.priorityRemark is string && data.priorityRemark.size() <= 300) || data.priorityRemark == null) &&
              (!('driverId' in data) || data.driverId is string || data.driverId == null) &&
-             (!('pickupPoint' in data) || data.pickupPoint is string || data.pickupPoint == null) &&
+             (!('pickupPoint' in data) || (data.pickupPoint is string && data.pickupPoint.size() <= 500) || data.pickupPoint == null) &&
+             (!('pickupAddress' in data) || (data.pickupAddress is string && data.pickupAddress.size() <= 1000) || data.pickupAddress == null) &&
+             (!('pickupPlaceId' in data) || (data.pickupPlaceId is string && data.pickupPlaceId.size() <= 200) || data.pickupPlaceId == null) &&
+             (!('destinationAddress' in data) || (data.destinationAddress is string && data.destinationAddress.size() <= 1000) || data.destinationAddress == null) &&
+             (!('destinationPlaceId' in data) || (data.destinationPlaceId is string && data.destinationPlaceId.size() <= 200) || data.destinationPlaceId == null) &&
+             (!('destinationLocation' in data) || data.destinationLocation is map || data.destinationLocation == null) &&
+             (!('additionalDropPoints' in data) || (data.additionalDropPoints is list && data.additionalDropPoints.size() <= 10 && (data.additionalDropPoints.size() == 0 || data.additionalDropPoints[0] is map)) || data.additionalDropPoints == null) &&
+             (!('passengerCount' in data) || (data.passengerCount is number && data.passengerCount >= 0 && data.passengerCount <= 200) || data.passengerCount == null) &&
+             (!('baggageCount' in data) || (data.baggageCount is number && data.baggageCount >= 0 && data.baggageCount <= 200) || data.baggageCount == null) &&
              (!('pickupTime' in data) || data.pickupTime is string || data.pickupTime == null) &&
              (!('vehicleAssigned' in data) || data.vehicleAssigned is string || data.vehicleAssigned == null) &&
              (!('driverName' in data) || data.driverName is string || data.driverName == null) &&
              (!('driverPhone' in data) || data.driverPhone is string || data.driverPhone == null) &&
-             (!('delayMessage' in data) || data.delayMessage is string) &&
+             (!('delayMessage' in data) || data.delayMessage is string || data.delayMessage == null) &&
              (!('pickedUpAt' in data) || data.pickedUpAt is timestamp || data.pickedUpAt == null) &&
              (!('completedAt' in data) || data.completedAt is timestamp || data.completedAt == null) &&
+             (!('bookingType' in data) || data.bookingType is string || data.bookingType == null) &&
+             (!('isCallDriver' in data) || data.isCallDriver is bool || data.isCallDriver == null) &&
+             (!('driverResponseStatus' in data) || data.driverResponseStatus in validResponseStatuses || data.driverResponseStatus == null) &&
+             (!('rejectionReason' in data) || data.rejectionReason is string || data.rejectionReason == null) &&
+             (!('rejectedAt' in data) || data.rejectedAt is timestamp || data.rejectedAt == null) &&
+             (!('acceptedAt' in data) || data.acceptedAt is timestamp || data.acceptedAt == null) &&
+             (!('etaMinutes' in data) || data.etaMinutes is number || data.etaMinutes == null) &&
+             (!('etaString' in data) || data.etaString is string || data.etaString == null) &&
+             (!('passengerLocationNotes' in data) || (data.passengerLocationNotes is string && data.passengerLocationNotes.size() <= 1000) || data.passengerLocationNotes == null) &&
+             (!('location' in data) || data.location is map || data.location == null) &&
+             (!('planStatus' in data) || data.planStatus in validPlanStatuses || data.planStatus == null) &&
+             (!('planRecommendedRoute' in data) || (data.planRecommendedRoute is string && data.planRecommendedRoute.size() <= 1000) || data.planRecommendedRoute == null) &&
+             (!('planRecommendedTime' in data) || (data.planRecommendedTime is string && data.planRecommendedTime.size() <= 500) || data.planRecommendedTime == null) &&
+             (!('planRestStops' in data) || (data.planRestStops is list && data.planRestStops.size() <= 20 && (data.planRestStops.size() == 0 || data.planRestStops[0] is map)) || data.planRestStops == null) &&
+             (!('planScheduleDays' in data) || (data.planScheduleDays is list && data.planScheduleDays.size() <= 14 && (data.planScheduleDays.size() == 0 || data.planScheduleDays[0] is map)) || data.planScheduleDays == null) &&
+             (!('planDriverNotes' in data) || (data.planDriverNotes is string && data.planDriverNotes.size() <= 1500) || data.planDriverNotes == null) &&
+             (!('planEstimatedDistanceText' in data) || (data.planEstimatedDistanceText is string && data.planEstimatedDistanceText.size() <= 200) || data.planEstimatedDistanceText == null) &&
+             (!('planEstimatedDurationText' in data) || (data.planEstimatedDurationText is string && data.planEstimatedDurationText.size() <= 200) || data.planEstimatedDurationText == null) &&
+             (!('planSubmittedBy' in data) || (data.planSubmittedBy is string && data.planSubmittedBy.size() <= 200) || data.planSubmittedBy == null) &&
+             (!('planSubmittedAt' in data) || data.planSubmittedAt is timestamp || data.planSubmittedAt == null) &&
+             (!('planAdminNotes' in data) || (data.planAdminNotes is string && data.planAdminNotes.size() <= 1000) || data.planAdminNotes == null) &&
+             (!('planSentToCustomerBy' in data) || (data.planSentToCustomerBy is string && data.planSentToCustomerBy.size() <= 200) || data.planSentToCustomerBy == null) &&
+             (!('planSentToCustomerAt' in data) || data.planSentToCustomerAt is timestamp || data.planSentToCustomerAt == null) &&
+             (!('planCustomerNote' in data) || (data.planCustomerNote is string && data.planCustomerNote.size() <= 1000) || data.planCustomerNote == null) &&
+             (!('planCustomerActionAt' in data) || data.planCustomerActionAt is timestamp || data.planCustomerActionAt == null) &&
+             (!('planDriverAcknowledged' in data) || data.planDriverAcknowledged is bool || data.planDriverAcknowledged == null) &&
+             (!('planDriverAcknowledgedAt' in data) || data.planDriverAcknowledgedAt is timestamp || data.planDriverAcknowledgedAt == null) &&
+             (!('planDriverAcknowledgedBy' in data) || (data.planDriverAcknowledgedBy is string && data.planDriverAcknowledgedBy.size() <= 200) || data.planDriverAcknowledgedBy == null) &&
+             (!('estimatedCost' in data) || (data.estimatedCost is number && data.estimatedCost >= 0) || data.estimatedCost == null) &&
+             (!('costNotes' in data) || (data.costNotes is string && data.costNotes.size() <= 1000) || data.costNotes == null) &&
+             (!('costStatus' in data) || data.costStatus in validCostStatuses || data.costStatus == null) &&
+             (!('costQuotedBy' in data) || data.costQuotedBy is string || data.costQuotedBy == null) &&
+             (!('costQuotedAt' in data) || data.costQuotedAt is timestamp || data.costQuotedAt == null) &&
+             (!('costConfirmedByUser' in data) || data.costConfirmedByUser is bool || data.costConfirmedByUser == null) &&
+             (!('costConfirmedAt' in data) || data.costConfirmedAt is timestamp || data.costConfirmedAt == null) &&
+             (!('assignedAdminUid' in data) || (data.assignedAdminUid is string && data.assignedAdminUid.size() <= 128) || data.assignedAdminUid == null) &&
+             (!('assignedAdminName' in data) || (data.assignedAdminName is string && data.assignedAdminName.size() <= 200) || data.assignedAdminName == null) &&
+             (!('assignedAdminEmail' in data) || (data.assignedAdminEmail is string && data.assignedAdminEmail.size() <= 160) || data.assignedAdminEmail == null) &&
+             (!('assignedAdminAt' in data) || data.assignedAdminAt is timestamp || data.assignedAdminAt == null) &&
+             (!('assignedAdminBy' in data) || (data.assignedAdminBy is string && data.assignedAdminBy.size() <= 200) || data.assignedAdminBy == null) &&
+             (!('completedByAdminName' in data) || (data.completedByAdminName is string && data.completedByAdminName.size() <= 200) || data.completedByAdminName == null) &&
+             (!('completedByAdminEmail' in data) || (data.completedByAdminEmail is string && data.completedByAdminEmail.size() <= 160) || data.completedByAdminEmail == null) &&
+             (!('lastChatMessage' in data) || (data.lastChatMessage is string && data.lastChatMessage.size() <= 500) || data.lastChatMessage == null) &&
+             (!('lastChatAt' in data) || data.lastChatAt is timestamp || data.lastChatAt == null) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt == null) &&
              data.createdAt is timestamp;
+    }
+
+    function isValidRegistrationUpdate(data, oldData) {
+      let validStatuses = ['pending', 'verified', 'acknowledged', 'assigned', 'en_route', 'completed', 'cancelled', 'rejected', 'driver_rejected'];
+      let validResponseStatuses = ['pending', 'accepted', 'rejected'];
+      let validCostStatuses = ['unquoted', 'quoted', 'negotiating', 'confirmed'];
+      let validPlanStatuses = ['none', 'driver_recommended', 'pending_customer_approval', 'customer_approved', 'customer_revision_requested', 'admin_approved', 'admin_revision_requested'];
+      let changed = data.diff(oldData).affectedKeys();
+
+      return (!('uid' in changed) || ('uid' in data && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
+             (!('fullName' in changed) || ('fullName' in data && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 200)) &&
+             (!('phoneNumber' in changed) || ('phoneNumber' in data && data.phoneNumber is string && data.phoneNumber.size() <= 60)) &&
+             (!('destination' in changed) || ('destination' in data && data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 500)) &&
+             (!('travelDate' in changed) || ('travelDate' in data && data.travelDate is string && data.travelDate.size() <= 100)) &&
+             (!('status' in changed) || ('status' in data && data.status in validStatuses)) &&
+             (!('tripScope' in changed) || !('tripScope' in data) || data.tripScope in ['in_city', 'outside_city'] || data.tripScope == null) &&
+             (!('priority' in changed) || !('priority' in data) || data.priority is number || data.priority == null) &&
+             (!('priorityLevel' in changed) || !('priorityLevel' in data) || data.priorityLevel in ['high', 'medium', 'low'] || data.priorityLevel == null) &&
+             (!('priorityRemark' in changed) || !('priorityRemark' in data) || (data.priorityRemark is string && data.priorityRemark.size() <= 500) || data.priorityRemark == null) &&
+             (!('driverId' in changed) || !('driverId' in data) || data.driverId is string || data.driverId == null) &&
+             (!('pickupPoint' in changed) || !('pickupPoint' in data) || (data.pickupPoint is string && data.pickupPoint.size() <= 500) || data.pickupPoint == null) &&
+             (!('pickupAddress' in changed) || !('pickupAddress' in data) || (data.pickupAddress is string && data.pickupAddress.size() <= 1000) || data.pickupAddress == null) &&
+             (!('pickupPlaceId' in changed) || !('pickupPlaceId' in data) || (data.pickupPlaceId is string && data.pickupPlaceId.size() <= 200) || data.pickupPlaceId == null) &&
+             (!('destinationAddress' in changed) || !('destinationAddress' in data) || (data.destinationAddress is string && data.destinationAddress.size() <= 1000) || data.destinationAddress == null) &&
+             (!('destinationPlaceId' in changed) || !('destinationPlaceId' in data) || (data.destinationPlaceId is string && data.destinationPlaceId.size() <= 200) || data.destinationPlaceId == null) &&
+             (!('destinationLocation' in changed) || !('destinationLocation' in data) || data.destinationLocation is map || data.destinationLocation == null) &&
+             (!('additionalDropPoints' in changed) || !('additionalDropPoints' in data) || (data.additionalDropPoints is list && data.additionalDropPoints.size() <= 20) || data.additionalDropPoints == null) &&
+             (!('passengerCount' in changed) || !('passengerCount' in data) || (data.passengerCount is number && data.passengerCount >= 0 && data.passengerCount <= 200) || data.passengerCount == null) &&
+             (!('baggageCount' in changed) || !('baggageCount' in data) || (data.baggageCount is number && data.baggageCount >= 0 && data.baggageCount <= 200) || data.baggageCount == null) &&
+             (!('pickupTime' in changed) || !('pickupTime' in data) || data.pickupTime is string || data.pickupTime == null) &&
+             (!('vehicleAssigned' in changed) || !('vehicleAssigned' in data) || data.vehicleAssigned is string || data.vehicleAssigned == null) &&
+             (!('driverName' in changed) || !('driverName' in data) || data.driverName is string || data.driverName == null) &&
+             (!('driverPhone' in changed) || !('driverPhone' in data) || data.driverPhone is string || data.driverPhone == null) &&
+             (!('delayMessage' in changed) || !('delayMessage' in data) || data.delayMessage is string || data.delayMessage == null) &&
+             (!('pickedUpAt' in changed) || !('pickedUpAt' in data) || data.pickedUpAt is timestamp || data.pickedUpAt == null) &&
+             (!('completedAt' in changed) || !('completedAt' in data) || data.completedAt is timestamp || data.completedAt == null) &&
+             (!('bookingType' in changed) || !('bookingType' in data) || data.bookingType is string || data.bookingType == null) &&
+             (!('isCallDriver' in changed) || !('isCallDriver' in data) || data.isCallDriver is bool || data.isCallDriver == null) &&
+             (!('driverResponseStatus' in changed) || !('driverResponseStatus' in data) || data.driverResponseStatus in validResponseStatuses || data.driverResponseStatus == null) &&
+             (!('rejectionReason' in changed) || !('rejectionReason' in data) || data.rejectionReason is string || data.rejectionReason == null) &&
+             (!('rejectedAt' in changed) || !('rejectedAt' in data) || data.rejectedAt is timestamp || data.rejectedAt == null) &&
+             (!('acceptedAt' in changed) || !('acceptedAt' in data) || data.acceptedAt is timestamp || data.acceptedAt == null) &&
+             (!('etaMinutes' in changed) || !('etaMinutes' in data) || data.etaMinutes is number || data.etaMinutes == null) &&
+             (!('etaString' in changed) || !('etaString' in data) || data.etaString is string || data.etaString == null) &&
+             (!('passengerLocationNotes' in changed) || !('passengerLocationNotes' in data) || (data.passengerLocationNotes is string && data.passengerLocationNotes.size() <= 1000) || data.passengerLocationNotes == null) &&
+             (!('location' in changed) || !('location' in data) || data.location is map || data.location == null) &&
+             (!('planStatus' in changed) || !('planStatus' in data) || data.planStatus in validPlanStatuses || data.planStatus == null) &&
+             (!('planRecommendedRoute' in changed) || !('planRecommendedRoute' in data) || (data.planRecommendedRoute is string && data.planRecommendedRoute.size() <= 1000) || data.planRecommendedRoute == null) &&
+             (!('planRecommendedTime' in changed) || !('planRecommendedTime' in data) || (data.planRecommendedTime is string && data.planRecommendedTime.size() <= 500) || data.planRecommendedTime == null) &&
+             (!('planRestStops' in changed) || !('planRestStops' in data) || (data.planRestStops is list && data.planRestStops.size() <= 20 && (data.planRestStops.size() == 0 || data.planRestStops[0] is map)) || data.planRestStops == null) &&
+             (!('planScheduleDays' in changed) || !('planScheduleDays' in data) || (data.planScheduleDays is list && data.planScheduleDays.size() <= 14 && (data.planScheduleDays.size() == 0 || data.planScheduleDays[0] is map)) || data.planScheduleDays == null) &&
+             (!('planDriverNotes' in changed) || !('planDriverNotes' in data) || (data.planDriverNotes is string && data.planDriverNotes.size() <= 1500) || data.planDriverNotes == null) &&
+             (!('planEstimatedDistanceText' in changed) || !('planEstimatedDistanceText' in data) || (data.planEstimatedDistanceText is string && data.planEstimatedDistanceText.size() <= 200) || data.planEstimatedDistanceText == null) &&
+             (!('planEstimatedDurationText' in changed) || !('planEstimatedDurationText' in data) || (data.planEstimatedDurationText is string && data.planEstimatedDurationText.size() <= 200) || data.planEstimatedDurationText == null) &&
+             (!('planSubmittedBy' in changed) || !('planSubmittedBy' in data) || (data.planSubmittedBy is string && data.planSubmittedBy.size() <= 200) || data.planSubmittedBy == null) &&
+             (!('planSubmittedAt' in changed) || !('planSubmittedAt' in data) || data.planSubmittedAt is timestamp || data.planSubmittedAt == null) &&
+             (!('planAdminNotes' in changed) || !('planAdminNotes' in data) || (data.planAdminNotes is string && data.planAdminNotes.size() <= 1000) || data.planAdminNotes == null) &&
+             (!('planSentToCustomerBy' in changed) || !('planSentToCustomerBy' in data) || (data.planSentToCustomerBy is string && data.planSentToCustomerBy.size() <= 200) || data.planSentToCustomerBy == null) &&
+             (!('planSentToCustomerAt' in changed) || !('planSentToCustomerAt' in data) || data.planSentToCustomerAt is timestamp || data.planSentToCustomerAt == null) &&
+             (!('planCustomerNote' in changed) || !('planCustomerNote' in data) || (data.planCustomerNote is string && data.planCustomerNote.size() <= 1000) || data.planCustomerNote == null) &&
+             (!('planCustomerActionAt' in changed) || !('planCustomerActionAt' in data) || data.planCustomerActionAt is timestamp || data.planCustomerActionAt == null) &&
+             (!('planDriverAcknowledged' in changed) || !('planDriverAcknowledged' in data) || data.planDriverAcknowledged is bool || data.planDriverAcknowledged == null) &&
+             (!('planDriverAcknowledgedAt' in changed) || !('planDriverAcknowledgedAt' in data) || data.planDriverAcknowledgedAt is timestamp || data.planDriverAcknowledgedAt == null) &&
+             (!('planDriverAcknowledgedBy' in changed) || !('planDriverAcknowledgedBy' in data) || (data.planDriverAcknowledgedBy is string && data.planDriverAcknowledgedBy.size() <= 200) || data.planDriverAcknowledgedBy == null) &&
+             (!('estimatedCost' in changed) || !('estimatedCost' in data) || (data.estimatedCost is number && data.estimatedCost >= 0) || data.estimatedCost == null) &&
+             (!('costNotes' in changed) || !('costNotes' in data) || (data.costNotes is string && data.costNotes.size() <= 1000) || data.costNotes == null) &&
+             (!('costStatus' in changed) || !('costStatus' in data) || data.costStatus in validCostStatuses || data.costStatus == null) &&
+             (!('costQuotedBy' in changed) || !('costQuotedBy' in data) || data.costQuotedBy is string || data.costQuotedBy == null) &&
+             (!('costQuotedAt' in changed) || !('costQuotedAt' in data) || data.costQuotedAt is timestamp || data.costQuotedAt == null) &&
+             (!('costConfirmedByUser' in changed) || !('costConfirmedByUser' in data) || data.costConfirmedByUser is bool || data.costConfirmedByUser == null) &&
+             (!('costConfirmedAt' in changed) || !('costConfirmedAt' in data) || data.costConfirmedAt is timestamp || data.costConfirmedAt == null) &&
+             (!('assignedAdminUid' in changed) || !('assignedAdminUid' in data) || (data.assignedAdminUid is string && data.assignedAdminUid.size() <= 128) || data.assignedAdminUid == null) &&
+             (!('assignedAdminName' in changed) || !('assignedAdminName' in data) || (data.assignedAdminName is string && data.assignedAdminName.size() <= 200) || data.assignedAdminName == null) &&
+             (!('assignedAdminEmail' in changed) || !('assignedAdminEmail' in data) || (data.assignedAdminEmail is string && data.assignedAdminEmail.size() <= 160) || data.assignedAdminEmail == null) &&
+             (!('assignedAdminAt' in changed) || !('assignedAdminAt' in data) || data.assignedAdminAt is timestamp || data.assignedAdminAt == null) &&
+             (!('assignedAdminBy' in changed) || !('assignedAdminBy' in data) || (data.assignedAdminBy is string && data.assignedAdminBy.size() <= 200) || data.assignedAdminBy == null) &&
+             (!('completedByAdminName' in changed) || !('completedByAdminName' in data) || (data.completedByAdminName is string && data.completedByAdminName.size() <= 200) || data.completedByAdminName == null) &&
+             (!('completedByAdminEmail' in changed) || !('completedByAdminEmail' in data) || (data.completedByAdminEmail is string && data.completedByAdminEmail.size() <= 160) || data.completedByAdminEmail == null) &&
+             (!('lastChatMessage' in changed) || !('lastChatMessage' in data) || (data.lastChatMessage is string && data.lastChatMessage.size() <= 500) || data.lastChatMessage == null) &&
+             (!('lastChatAt' in changed) || !('lastChatAt' in data) || data.lastChatAt is timestamp || data.lastChatAt == null) &&
+             (!('updatedAt' in changed) || !('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt == null) &&
+             (!('createdAt' in changed) || !('createdAt' in data) || data.createdAt is timestamp || data.createdAt == null);
+    }
+
+    function isValidTripMessage(data) {
+      let requiredFields = ['registrationId', 'registrationUid', 'senderUid', 'senderName', 'senderRole', 'text', 'messageType', 'createdAt'];
+      return data.keys().hasAll(requiredFields) &&
+             data.registrationId is string &&
+             data.registrationUid is string &&
+             data.senderUid is string &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+             data.senderRole in ['user', 'admin'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             data.messageType in ['text', 'cost_quote', 'cost_confirm', 'edit_notice', 'plan_proposal', 'plan_approval'] &&
+             (!('quotedCost' in data) || (data.quotedCost is number && data.quotedCost >= 0) || data.quotedCost == null) &&
+             (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 350000 && data.attachmentDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')) || data.attachmentDataUrl == null) &&
+             (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 150) || data.attachmentName == null) &&
+             (!('senderEmail' in data) || data.senderEmail is string || data.senderEmail == null) &&
+             data.createdAt is timestamp;
+    }
+
+    function isDesignatedForCustomRoute() {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+        getProfile().allowCustomBooking == true
+      );
+    }
+
+    function isValidShowcasePhotoCreate(data) {
+      let requiredFields = ['uid', 'uploaderName', 'albumCategory', 'albumKey', 'title', 'imageDataUrl', 'createdAt'];
+      let allowedFields = ['uid', 'uploaderName', 'albumCategory', 'albumKey', 'spotId', 'spotName', 'title', 'caption', 'imageDataUrl', 'createdAt'];
+      return data.keys().hasAll(requiredFields) &&
+             data.keys().hasOnly(allowedFields) &&
+             data.uid is string && data.uid == request.auth.uid && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.uploaderName is string && data.uploaderName.size() >= 1 && data.uploaderName.size() <= 120 &&
+             data.albumCategory in ['fleet', 'destination', 'activity'] &&
+             data.albumKey is string && data.albumKey.size() >= 1 && data.albumKey.size() <= 80 && data.albumKey.matches('^[a-zA-Z0-9_\\-]+$') &&
+             (!('spotId' in data) || (data.spotId is string && data.spotId.size() >= 1 && data.spotId.size() <= 80 && data.spotId.matches('^[a-zA-Z0-9_\\-]+$')) || data.spotId == null) &&
+             (!('spotName' in data) || (data.spotName is string && data.spotName.size() <= 200) || data.spotName == null) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             (!('caption' in data) || (data.caption is string && data.caption.size() <= 500) || data.caption == null) &&
+             data.imageDataUrl is string && data.imageDataUrl.size() >= 30 && data.imageDataUrl.size() <= 450000 &&
+             data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
+             data.createdAt == request.time;
+    }
+
+    function isValidShowcasePhotoUpdate(data, oldData) {
+      let allowedFields = ['uid', 'uploaderName', 'albumCategory', 'albumKey', 'spotId', 'spotName', 'title', 'caption', 'imageDataUrl', 'createdAt', 'updatedAt'];
+      let changed = data.diff(oldData).affectedKeys();
+      return data.keys().hasOnly(allowedFields) &&
+             changed.hasOnly(['title', 'caption', 'spotId', 'spotName', 'updatedAt']) &&
+             data.uid == oldData.uid &&
+             data.uploaderName == oldData.uploaderName &&
+             data.albumCategory == oldData.albumCategory &&
+             data.albumKey == oldData.albumKey &&
+             data.imageDataUrl == oldData.imageDataUrl &&
+             data.createdAt == oldData.createdAt &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             (!('spotId' in data) || (data.spotId is string && data.spotId.size() >= 1 && data.spotId.size() <= 80 && data.spotId.matches('^[a-zA-Z0-9_\\-]+$')) || data.spotId == null) &&
+             (!('spotName' in data) || (data.spotName is string && data.spotName.size() <= 200) || data.spotName == null) &&
+             (!('caption' in data) || (data.caption is string && data.caption.size() <= 500) || data.caption == null) &&
+             (!('updatedAt' in changed) || data.updatedAt == request.time);
     }
 
     match /registrations/{registrationId} {
       // Allow authenticated users to create a registration
-      allow create: if isAuthenticated() && isValidRegistration(request.resource.data) && request.resource.data.uid == request.auth.uid;
+      allow create: if isAuthenticated() && isValidRegistrationCreate(request.resource.data) && request.resource.data.uid == request.auth.uid;
       
-      // Only admins can read all, users can read their own, drivers can read assigned
-      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid) || 
+      // Admin Master can read all; Admin Logistic can read ONLY assigned tickets; users can read their own; drivers can read assigned
+      allow read: if isMasterAdmin() ||
+                  isTicketAssignedToCurrentLogisticAdmin(resource.data) ||
+                  (isAuthenticated() && resource.data.uid == request.auth.uid) ||
                   (isDriver() && (
                     resource.data.driverId == request.auth.uid || 
                     resource.data.driverId == request.auth.token.get('email', '').lower() ||
@@ -126,90 +480,268 @@ service cloud.firestore {
                      get(/databases/$(database)/documents/drivers/$(resource.data.driverId)).data.email.lower() == request.auth.token.get('email', '').lower())
                   ));
       
-      // Admins can delete
-      allow delete: if isAdmin();
+      // Only Admin Master can delete tickets
+      allow delete: if isMasterAdmin();
       
-      // Admins can update anything. Users can only acknowledge their own. Drivers can update status and timestamps.
-      allow update: if (isAdmin() && isValidRegistration(request.resource.data)) || 
+      // Admin Master can update any valid fields. Admin Logistic can update assigned tickets without changing admin ownership. Owners & Drivers keep scoped updates.
+      allow update: if (isMasterAdmin() && isValidRegistrationUpdate(request.resource.data, resource.data)) ||
+        (isTicketAssignedToCurrentLogisticAdmin(resource.data) &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['uid', 'assignedAdminUid', 'assignedAdminName', 'assignedAdminEmail', 'assignedAdminAt', 'assignedAdminBy']) &&
+         isValidRegistrationUpdate(request.resource.data, resource.data)) ||
         (isAuthenticated() && resource.data.uid == request.auth.uid && 
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
          request.resource.data.status == 'acknowledged' &&
-         isValidRegistration(request.resource.data)) ||
+         isValidRegistrationUpdate(request.resource.data, resource.data)) ||
+        (isAuthenticated() && resource.data.uid == request.auth.uid &&
+         resource.data.status in ['pending', 'verified', 'acknowledged', 'driver_rejected'] &&
+         (
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phoneNumber', 'travelDate', 'passengerLocationNotes', 'passengerCount', 'baggageCount', 'updatedAt']) ||
+           (isDesignatedForCustomRoute() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phoneNumber', 'travelDate', 'passengerLocationNotes', 'passengerCount', 'baggageCount', 'tripScope', 'pickupPoint', 'pickupAddress', 'pickupPlaceId', 'location', 'destination', 'destinationAddress', 'destinationPlaceId', 'destinationLocation', 'additionalDropPoints', 'updatedAt']))
+         ) &&
+         isValidRegistrationUpdate(request.resource.data, resource.data)) ||
+        (isAuthenticated() && resource.data.uid == request.auth.uid &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['planStatus', 'planCustomerNote', 'planCustomerActionAt', 'lastChatMessage', 'lastChatAt', 'updatedAt']) &&
+         request.resource.data.planStatus in ['customer_approved', 'customer_revision_requested'] &&
+         isValidRegistrationUpdate(request.resource.data, resource.data)) ||
+        (isAuthenticated() && resource.data.uid == request.auth.uid &&
+         (
+           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['costStatus', 'costConfirmedByUser', 'costConfirmedAt', 'lastChatMessage', 'lastChatAt', 'updatedAt']) &&
+            resource.data.estimatedCost != null &&
+            resource.data.estimatedCost is number &&
+            resource.data.estimatedCost >= 0 &&
+            request.resource.data.costStatus == 'confirmed' &&
+            request.resource.data.costConfirmedByUser == true &&
+            request.resource.data.costConfirmedAt is timestamp &&
+            request.resource.data.lastChatMessage is string &&
+            request.resource.data.lastChatMessage.size() <= 500 &&
+            request.resource.data.lastChatAt is timestamp &&
+            request.resource.data.updatedAt is timestamp) ||
+           ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['costStatus', 'lastChatMessage', 'lastChatAt', 'updatedAt']) &&
+             request.resource.data.costStatus == 'negotiating') ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastChatMessage', 'lastChatAt', 'updatedAt'])) &&
+           isValidRegistrationUpdate(request.resource.data, resource.data)
+         )) ||
         (isDriver() && (
           resource.data.driverId == request.auth.uid || 
           resource.data.driverId == request.auth.token.get('email', '').lower() ||
           (resource.data.driverId != null && exists(/databases/$(database)/documents/drivers/$(resource.data.driverId)) && 
            get(/databases/$(database)/documents/drivers/$(resource.data.driverId)).data.email.lower() == request.auth.token.get('email', '').lower())
         ) &&
-         request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'pickedUpAt', 'completedAt', 'vehicleAssigned', 'driverName', 'driverPhone', 'driverId']) &&
-         isValidRegistration(request.resource.data));
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'status', 'driverResponseStatus', 'rejectionReason', 'rejectedAt', 'acceptedAt',
+           'etaMinutes', 'etaString', 'pickedUpAt', 'completedAt', 'vehicleAssigned',
+           'driverName', 'driverPhone', 'driverId', 'delayMessage',
+           'planStatus', 'planRecommendedRoute', 'planRecommendedTime', 'planRestStops', 'planScheduleDays',
+           'planDriverNotes', 'planEstimatedDistanceText', 'planEstimatedDurationText',
+           'planSubmittedBy', 'planSubmittedAt',
+           'planDriverAcknowledged', 'planDriverAcknowledgedAt', 'planDriverAcknowledgedBy',
+           'updatedAt'
+         ]) &&
+         (!('planStatus' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.planStatus == 'driver_recommended') &&
+         isValidRegistrationUpdate(request.resource.data, resource.data));
+
+      match /messages/{messageId} {
+        allow read: if isMasterAdmin() || (
+          isLogisticAdmin() &&
+          exists(/databases/$(database)/documents/registrations/$(registrationId)) &&
+          isTicketAssignedToCurrentLogisticAdmin(get(/databases/$(database)/documents/registrations/$(registrationId)).data)
+        ) || (
+          isAuthenticated() &&
+          exists(/databases/$(database)/documents/registrations/$(registrationId)) &&
+          get(/databases/$(database)/documents/registrations/$(registrationId)).data.uid == request.auth.uid
+        );
+        allow create: if isAuthenticated() &&
+          exists(/databases/$(database)/documents/registrations/$(registrationId)) &&
+          isValidTripMessage(request.resource.data) &&
+          request.resource.data.registrationId == registrationId &&
+          request.resource.data.registrationUid == get(/databases/$(database)/documents/registrations/$(registrationId)).data.uid &&
+          request.resource.data.senderUid == request.auth.uid &&
+          (
+            (isMasterAdmin() && request.resource.data.senderRole == 'admin') ||
+            (isLogisticAdmin() &&
+             isTicketAssignedToCurrentLogisticAdmin(get(/databases/$(database)/documents/registrations/$(registrationId)).data) &&
+             request.resource.data.senderRole == 'admin') ||
+            (get(/databases/$(database)/documents/registrations/$(registrationId)).data.uid == request.auth.uid &&
+             request.resource.data.senderRole == 'user' &&
+             request.resource.data.messageType in ['text', 'cost_confirm', 'edit_notice', 'plan_approval'])
+          );
+        allow update, delete: if isMasterAdmin();
+      }
     }
 
     match /userProfiles/{uid} {
-      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow get: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow list: if isMasterAdmin();
       allow create: if isAuthenticated() && request.auth.uid == uid && 
                     isValidUserProfile(request.resource.data) &&
+                    (!('allowCustomBooking' in request.resource.data) || request.resource.data.allowCustomBooking == false || isAdmin()) &&
                     (request.resource.data.role == 'user' || 
-                     (request.resource.data.role == 'admin' && isAdmin()) ||
+                     (request.resource.data.role == 'admin' && isAdmin() &&
+                      (!('adminLevel' in request.resource.data) || request.resource.data.adminLevel == null || request.resource.data.adminLevel == 'logistic' || isMasterAdmin())) ||
                      (request.resource.data.role == 'driver' && (
-                       exists(/databases/$(database)/documents/invitedDrivers/$(request.auth.token.email.lower())) ||
-                       request.auth.token.email.lower() == "woraphat528@gmail.com" ||
-                       request.auth.token.email.lower() == "pumin_fill@hotmail.com" ||
-                       request.auth.token.email.lower() == "mnisuwrrnxastawuthi@gmail.com"
+                       (authEmailLower() != '' && exists(/databases/$(database)/documents/invitedDrivers/$(authEmailLower()))) ||
+                       authEmailLower() == "woraphat528@gmail.com" ||
+                       authEmailLower() == "pumin_fill@hotmail.com" ||
+                       authEmailLower() == "mnisuwrrnxastawuthi@gmail.com"
                      )));
-      allow update: if isAdmin() || 
+      allow update: if isMasterAdmin() || 
                     (isAuthenticated() && request.auth.uid == uid && 
                      isValidUserProfile(request.resource.data) &&
+                     !('allowCustomBooking' in request.resource.data.diff(resource.data).affectedKeys()) &&
+                     !('priority' in request.resource.data.diff(resource.data).affectedKeys()) &&
+                     !('priorityLevel' in request.resource.data.diff(resource.data).affectedKeys()) &&
+                     !('priorityRemark' in request.resource.data.diff(resource.data).affectedKeys()) &&
+                     !('adminLevel' in request.resource.data.diff(resource.data).affectedKeys()) &&
                      (request.resource.data.role == 'driver' || request.resource.data.role == resource.data.role));
-      allow delete: if isAdmin();
+      allow delete: if isMasterAdmin();
+    }
+
+    match /adminDirectory/{email} {
+      allow get: if isAuthenticated() && (
+        isPrimaryMasterAdmin() ||
+        (authEmailLower() != '' && authEmailLower() == email.lower())
+      );
+      allow list: if isPrimaryMasterAdmin();
+      allow create, update: if isPrimaryMasterAdmin() &&
+        email is string && email.size() >= 3 && email.size() <= 160 &&
+        isValidAdminDirectoryEntry(request.resource.data, email) &&
+        (email.lower() != 'nitislb@gmail.com' || (request.resource.data.status == 'active' && request.resource.data.adminLevel == 'master'));
+      allow delete: if isPrimaryMasterAdmin() && email.lower() != 'nitislb@gmail.com';
     }
 
     match /driverLocations/{driverId} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && (request.auth.uid == driverId || request.auth.token.get('email', '').lower() == driverId.lower());
+      allow write: if isAuthenticated() && (request.auth.uid == driverId || (authEmailLower() != '' && authEmailLower() == driverId.lower()));
+    }
+
+    match /passengerProfiles/{uid} {
+      allow get: if isOwner(uid) || isMasterAdmin();
+      allow list: if isMasterAdmin();
+      allow create, update: if isOwner(uid) && isValidPassengerProfile(request.resource.data);
+      allow delete: if isMasterAdmin();
     }
 
     match /driverApplications/{appId} {
-      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid);
-      allow create: if isAuthenticated() && isValidDriverApplication(request.resource.data) && request.resource.data.uid == request.auth.uid;
-      allow update: if isAdmin();
-      allow delete: if isAdmin();
+      allow read: if isMasterAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid);
+      allow create: if isAuthenticated() && isValidDriverApplication(request.resource.data) && request.resource.data.uid == request.auth.uid && request.resource.data.status == 'pending';
+      allow update: if isMasterAdmin();
+      allow delete: if isMasterAdmin();
     }
 
     match /users/{userId} {
       allow read: if isAuthenticated() && request.auth.uid == userId;
-      allow write: if isAdmin();
+      allow write: if isMasterAdmin();
     }
 
     match /pickupPoints/{pointId} {
       allow get, list: if true;
-      allow write: if isAdmin();
+      allow write: if isMasterAdmin();
     }
 
     match /drivers/{driverId} {
       allow get, list: if true;
-      allow write: if isAdmin();
+      allow write: if isMasterAdmin();
     }
 
     match /vehicles/{vehicleId} {
       allow get, list: if true;
-      allow write: if isAdmin();
+      allow write: if isMasterAdmin();
     }
 
     match /destinations/{destId} {
       allow get, list: if true;
-      allow write: if isAdmin();
+      allow write: if isMasterAdmin();
     }
 
     match /invitedDrivers/{email} {
-      allow read: if isAuthenticated() && (isAdmin() || request.auth.token.get('email', '').lower() == email.lower());
-      allow write: if isAdmin();
+      allow read: if isAuthenticated() && (isMasterAdmin() || (authEmailLower() != '' && authEmailLower() == email.lower()));
+      allow write: if isMasterAdmin();
     }
 
     match /systemLogs/{logId} {
-      allow read: if isAdmin();
+      allow read: if isMasterAdmin();
       allow create: if isAuthenticated();
       allow update, delete: if false;
+    }
+
+    match /members/{memberId} {
+      allow read: if true;
+      allow create, update: if isAuthenticated();
+      allow delete: if isMasterAdmin();
+    }
+
+    match /memberCounters/{counterId} {
+      allow read: if true;
+      allow create, update: if isAuthenticated();
+      allow delete: if isMasterAdmin();
+    }
+
+    function isDriverAvailabilityOwner(data) {
+      return isAuthenticated() && (
+        ('driverUid' in data && data.driverUid == request.auth.uid) ||
+        (authEmailLower() != '' &&
+         ('email_verified' in request.auth.token && request.auth.token.email_verified == true) &&
+         'driverEmail' in data && data.driverEmail is string &&
+         data.driverEmail.lower() == authEmailLower())
+      );
+    }
+
+    function isValidDriverAvailability(data) {
+      let requiredFields = ['driverId', 'driverName', 'date', 'status', 'updatedBy', 'updatedByRole', 'updatedAt'];
+      let allowedFields = ['driverId', 'driverUid', 'driverEmail', 'driverName', 'date', 'status', 'note', 'updatedBy', 'updatedByRole', 'updatedAt'];
+      return data.keys().hasAll(requiredFields) &&
+             data.keys().hasOnly(allowedFields) &&
+             data.driverId is string && data.driverId.size() >= 1 && data.driverId.size() <= 160 &&
+             (!('driverUid' in data) || (data.driverUid is string && data.driverUid.size() <= 128) || data.driverUid == null) &&
+             (!('driverEmail' in data) || (data.driverEmail is string && data.driverEmail.size() <= 160) || data.driverEmail == null) &&
+             data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 160 &&
+             data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.status in ['available', 'busy'] &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200) || data.note == null) &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160 &&
+             data.updatedByRole in ['driver', 'admin'] &&
+             data.updatedAt == request.time;
+    }
+
+    match /driverAvailability/{slotId} {
+      allow get: if isValidId(slotId) && (isAdmin() || (resource != null && isDriverAvailabilityOwner(resource.data)));
+      allow list: if isAdmin() || isDriverAvailabilityOwner(resource.data);
+      allow create: if isAuthenticated() &&
+        isValidId(slotId) &&
+        isValidDriverAvailability(request.resource.data) && (
+          (isAdmin() && request.resource.data.updatedByRole == 'admin') ||
+          (isDriver() &&
+           request.resource.data.updatedByRole == 'driver' &&
+           request.resource.data.driverUid == request.auth.uid &&
+           (!('driverEmail' in request.resource.data) || request.resource.data.driverEmail == null || request.resource.data.driverEmail == '' || request.resource.data.driverEmail.lower() == authEmailLower()))
+        );
+      allow update: if isAuthenticated() &&
+        isValidId(slotId) &&
+        isValidDriverAvailability(request.resource.data) &&
+        request.resource.data.date == resource.data.date && (
+          (isAdmin() && request.resource.data.updatedByRole == 'admin') ||
+          (isDriver() &&
+           isDriverAvailabilityOwner(resource.data) &&
+           request.resource.data.updatedByRole == 'driver' &&
+           request.resource.data.driverUid == request.auth.uid)
+        );
+      allow delete: if isValidId(slotId) && (isAdmin() || (isDriver() && resource != null && isDriverAvailabilityOwner(resource.data)));
+    }
+
+    match /showcasePhotos/{photoId} {
+      allow list: if true;
+      allow get: if isValidId(photoId);
+      allow create: if isAdmin() &&
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) &&
+        isValidId(photoId) &&
+        isValidShowcasePhotoCreate(request.resource.data);
+      allow update: if isAdmin() &&
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) &&
+        isValidId(photoId) &&
+        isValidShowcasePhotoUpdate(request.resource.data, resource.data);
+      allow delete: if isAdmin() &&
+        isValidId(photoId);
     }
   }
 }

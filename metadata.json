@@ -1,5 +1,5 @@
 {
-  "name": "SBS Transportation support",
-  "description": "Smart transportation management for SLB employees in Songkhla with automated pickup point clustering and vehicle assignment.",
+  "name": "ATC Transportation",
+  "description": "Smart transportation management for employees with automated pickup point clustering and vehicle assignment.",
   "requestFramePermissions": ["geolocation"]
 }

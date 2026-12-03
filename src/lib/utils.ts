@@ -57,6 +57,87 @@ export interface FirestoreErrorInfo {
   }
 }
 
+const QUOTA_STORAGE_KEY = 'atc_firestore_write_quota_pt_date';
+
+function getPacificDateKey(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+let writeQuotaExceeded = (() => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(QUOTA_STORAGE_KEY) === getPacificDateKey();
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return false;
+})();
+
+export function isQuotaError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as any).code) : '';
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('Quota exceeded') ||
+    msg.includes('resource-exhausted')
+  );
+}
+
+export function isWriteQuotaExceeded(): boolean {
+  return writeQuotaExceeded;
+}
+
+export function markWriteQuotaExceeded(detail?: unknown) {
+  writeQuotaExceeded = true;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(QUOTA_STORAGE_KEY, getPacificDateKey());
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail }));
+  }
+}
+
+export function clearWriteQuotaFlag() {
+  writeQuotaExceeded = false;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(QUOTA_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+// Observe Firestore SDK background WriteStream logs so the UI immediately switches
+// to read-only mode even when Firestore holds a write promise in backoff.
+if (typeof window !== 'undefined') {
+  const w = window as unknown as { __atcConsoleQuotaPatched?: boolean };
+  if (!w.__atcConsoleQuotaPatched) {
+    w.__atcConsoleQuotaPatched = true;
+    const origConsoleError = console.error.bind(console);
+    console.error = (...args: any[]) => {
+      try {
+        const joined = args.map((a) => (typeof a === 'string' ? a : a?.message || String(a || ''))).join(' ');
+        if (joined.includes('resource-exhausted') || joined.includes('Quota limit exceeded') || joined.includes('Free daily write units')) {
+          markWriteQuotaExceeded(joined);
+        }
+      } catch {
+        // Ignore observer errors
+      }
+      origConsoleError(...args);
+    };
+  }
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
   const errorMessage = error instanceof Error ? error.message : String(error);
   
@@ -84,10 +165,8 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   
-  if (errorMessage.includes('Quota exceeded') || errorMessage.includes('resource-exhausted')) {
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: errInfo }));
-    }
+  if (isQuotaError(error)) {
+    markWriteQuotaExceeded(errInfo);
   }
   
   throw new Error(JSON.stringify(errInfo));
